@@ -6,19 +6,24 @@ import { COMPARATORS, OPERAND_GROUPS, newCompare, describeRule, isEmpty, operand
 import { EmptyState } from './Panel'
 
 const TABS = [
-  { slot: 'entryLong', label: 'entry long' },
-  { slot: 'exitLong', label: 'exit long' },
-  { slot: 'entryShort', label: 'entry short' },
-  { slot: 'exitShort', label: 'exit short' },
+  { slot: 'entryLong', label: 'Entry long' },
+  { slot: 'exitLong', label: 'Exit long' },
+  { slot: 'entryShort', label: 'Entry short' },
+  { slot: 'exitShort', label: 'Exit short' },
+]
+
+const JOINS = [
+  { t: 'and', label: 'And' },
+  { t: 'or', label: 'Or' },
 ]
 
 /**
- * Chip-row rule builder.
+ * Row-based rule builder.
  *
  * Rows rather than drag-and-drop nodes: a condition is `[operand] [op]
- * [operand]`, rows join with AND/OR, and the whole thing stays dense enough to
- * read at a glance. Dragging boxes around would need three times the space to
- * express the same rule.
+ * [operand]`, rows join with AND/OR, and the whole thing stays easy to read at
+ * a glance. Dragging boxes around would need three times the space to express
+ * the same rule. The plain-language reading of all four legs sits underneath.
  */
 export default function RuleBuilder() {
   const rule = useBacktest((s) => s.rule)
@@ -37,68 +42,93 @@ export default function RuleBuilder() {
   const removeItem = (i) => update({ items: items.filter((_, idx) => idx !== i) })
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="hair-b flex flex-wrap items-center gap-1 bg-panel-2 px-2 py-1.5">
-        {TABS.map((t) => (
-          <button
-            key={t.slot}
-            onClick={() => setTab(t.slot)}
-            className={`btn !px-2 !py-0.5 ${tab === t.slot ? 'btn-active' : ''}`}
-          >
-            {t.label}
-            {!isEmpty(rule[t.slot]) && <span className="ml-1 text-amber">•</span>}
-          </button>
-        ))}
-        <button
-          onClick={() => update({ t: node.t === 'and' ? 'or' : 'and' })}
-          className="btn !px-2 !py-0.5"
+    <div className="flex h-full flex-col gap-4 px-4 pb-4">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Rule leg">
+          {TABS.map((t) => (
+            <button
+              key={t.slot}
+              type="button"
+              onClick={() => setTab(t.slot)}
+              aria-pressed={tab === t.slot}
+              className={`btn ${tab === t.slot ? 'btn-active' : ''}`}
+            >
+              {t.label}
+              {!isEmpty(rule[t.slot]) && (
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${tab === t.slot ? 'bg-canvas' : 'bg-accent'}`}
+                  title="Has conditions"
+                />
+              )}
+            </button>
+          ))}
+        </div>
+        <div
+          className="flex items-center gap-1.5"
+          role="group"
+          aria-label="Join the rows with AND or OR"
           title="Join the rows with AND or OR"
         >
-          join: {node.t}
-        </button>
+          <span className="text-[12px] font-medium text-muted">Join rows with</span>
+          {JOINS.map((j) => (
+            <button
+              key={j.t}
+              type="button"
+              onClick={() => node.t !== j.t && update({ t: j.t })}
+              aria-pressed={node.t === j.t}
+              className={`btn ${node.t === j.t ? 'btn-active' : ''}`}
+            >
+              {j.label}
+            </button>
+          ))}
+        </div>
         {strategyId !== 'custom' && (
-          <button onClick={() => setStrategy('custom')} className="btn btn-primary ml-auto !px-2 !py-0.5">
-            use these rules
+          <button type="button" onClick={() => setStrategy('custom')} className="btn btn-primary ml-auto">
+            Use these rules
           </button>
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto p-2">
+      <div className="min-h-0 flex-1 overflow-auto">
         {!items.length ? (
-          <EmptyState action={<button onClick={addItem} className="btn">add condition</button>}>
+          <EmptyState action={<button type="button" onClick={addItem} className="btn">Add condition</button>}>
             No conditions on this leg. An empty exit leg means the position is held until the entry
             condition stops being true.
           </EmptyState>
         ) : (
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             {items.map((item, i) => (
-              <div key={i} className="flex items-center gap-1.5">
-                <span className="w-8 shrink-0 text-right font-mono text-[9px] text-dim">
-                  {i === 0 ? 'if' : node.t}
+              <div key={i} className="flex items-center gap-3 rounded-xl bg-panel-2 px-3 py-2">
+                <span className="w-7 shrink-0 text-[12px] font-semibold text-muted">
+                  {i === 0 ? 'If' : node.t === 'and' ? 'And' : 'Or'}
                 </span>
                 <ConditionRow value={item} plane={plane} onChange={(next) => setItem(i, next)} />
-                <button onClick={() => removeItem(i)} className="px-1 font-mono text-[11px] text-dim hover:text-neg" title="Remove">
+                <button
+                  type="button"
+                  onClick={() => removeItem(i)}
+                  className="btn w-8 px-0 text-[15px] text-muted hover:text-neg"
+                  title="Remove"
+                  aria-label="Remove condition"
+                >
                   ×
                 </button>
               </div>
             ))}
-            <button onClick={addItem} className="btn mt-1 self-start !px-2 !py-0.5">
-              + condition
+            <button type="button" onClick={addItem} className="btn mt-1 self-start">
+              + Condition
             </button>
           </div>
         )}
       </div>
 
-      <div className="hair-t bg-panel-2 px-2 py-1.5">
-        <p className="font-mono text-[9px] tracking-[0.12em] text-dim uppercase">compiled</p>
-        <pre className="mt-1 overflow-x-auto font-mono text-[10px] leading-relaxed whitespace-pre-wrap text-amber">
-{`long:  if (${describeRule(rule.entryLong)})  →  +1
-       exit when (${describeRule(rule.exitLong)})
-short: if (${describeRule(rule.entryShort)})  →  -1
-       exit when (${describeRule(rule.exitShort)})`}
-        </pre>
+      <div className="flex max-h-[45%] flex-none flex-col gap-2 overflow-auto">
+        <p className="stat-label">Reads as</p>
+        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+          <CompiledLeg side="Long" target="+1" entry={rule.entryLong} exit={rule.exitLong} />
+          <CompiledLeg side="Short" target="-1" entry={rule.entryShort} exit={rule.exitShort} />
+        </div>
         {plane !== 'research' && usesResearchOperands(rule) && (
-          <p className="mt-1 font-mono text-[10px] text-neg">
+          <p role="alert" className="rounded-xl bg-neg/10 px-3 py-2 text-[12px] font-medium text-neg">
             These rules reference GEX or model columns, which only exist on the research plane.
           </p>
         )}
@@ -107,19 +137,40 @@ short: if (${describeRule(rule.entryShort)})  →  -1
   )
 }
 
+/** One side of the compiled rule: when it enters (and the position it takes) and when it exits. */
+function CompiledLeg({ side, target, entry, exit }) {
+  return (
+    <div className="tile">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[13px] font-bold text-ink">{side}</span>
+        <span className="text-[11px] font-medium text-muted">Position {target}</span>
+      </div>
+      <p className="text-[12px] leading-relaxed break-words text-ink">
+        <span className="font-medium text-muted">Enter if </span>
+        {describeRule(entry)}
+      </p>
+      <p className="text-[12px] leading-relaxed break-words text-ink">
+        <span className="font-medium text-muted">Exit when </span>
+        {describeRule(exit)}
+      </p>
+    </div>
+  )
+}
+
 function ConditionRow({ value, onChange, plane }) {
   const isConst = value.b?.t === 'const'
 
   return (
-    <div className="flex flex-1 flex-wrap items-center gap-1">
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
       <OperandPicker value={value.a} plane={plane} onChange={(a) => onChange({ ...value, a })} />
       <select
         value={value.op}
         onChange={(e) => onChange({ ...value, op: e.target.value })}
-        className="chip cursor-pointer text-amber"
+        aria-label="Comparison"
+        className="field h-8 w-auto cursor-pointer font-bold text-accent"
       >
         {COMPARATORS.map((c) => (
-          <option key={c.op} value={c.op} className="bg-panel text-ink">
+          <option key={c.op} value={c.op}>
             {c.label}
           </option>
         ))}
@@ -127,19 +178,21 @@ function ConditionRow({ value, onChange, plane }) {
       <OperandPicker value={value.b} plane={plane} onChange={(b) => onChange({ ...value, b })} allowConst />
       {!isConst ? (
         <button
+          type="button"
           onClick={() => onChange({ ...value, b: { t: 'const', v: 0 } })}
-          className="px-1 font-mono text-[9px] text-dim hover:text-ink"
+          className="btn text-muted"
           title="Compare against a number instead"
         >
-          #
+          Use a number
         </button>
       ) : (
         <button
+          type="button"
           onClick={() => onChange({ ...value, b: { t: 'ref', k: 'sma:20' } })}
-          className="px-1 font-mono text-[9px] text-dim hover:text-ink"
+          className="btn text-muted"
           title="Compare against a series instead"
         >
-          ƒ
+          Use a series
         </button>
       )}
     </div>
@@ -155,7 +208,8 @@ function OperandPicker({ value, onChange, plane, allowConst }) {
         step="any"
         value={value.v}
         onChange={(e) => onChange({ t: 'const', v: Number(e.target.value) })}
-        className="field !w-[80px] !px-1 !py-0.5 text-right"
+        aria-label="Value"
+        className="field num h-8 w-[96px]"
       />
     )
   }
@@ -172,19 +226,19 @@ function OperandPicker({ value, onChange, plane, allowConst }) {
       onChange={(e) =>
         onChange(e.target.value === '__const' ? { t: 'const', v: 0 } : { t: 'ref', k: e.target.value })
       }
-      className="chip max-w-[190px] cursor-pointer"
+      className="field h-8 w-auto max-w-[240px] cursor-pointer"
       title={operandLabel(value?.k)}
     >
       {groups.map((g) => (
         <optgroup key={g.group} label={g.group}>
           {g.items.map((it) => (
-            <option key={it.k} value={it.k} className="bg-panel text-ink">
+            <option key={it.k} value={it.k}>
               {it.label}
             </option>
           ))}
         </optgroup>
       ))}
-      {allowConst && <option value="__const">number…</option>}
+      {allowConst && <option value="__const">Number…</option>}
     </select>
   )
 }

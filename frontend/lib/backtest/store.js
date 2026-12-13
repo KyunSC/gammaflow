@@ -97,7 +97,7 @@ export const useBacktest = create((rawSet, get) => {
   selectedTrade: null,
   paletteOpen: false,
   shortcutsOpen: false,
-  activeTab: 'blotter',
+  activeTab: 'chart',
   // Simple view hides the research tooling (sweep, WF, MC, prop, rules, compare).
   advanced: false,
 

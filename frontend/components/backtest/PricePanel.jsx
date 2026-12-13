@@ -3,10 +3,12 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { createChart, CandlestickSeries, LineSeries, createSeriesMarkers } from 'lightweight-charts'
 import { useBacktest } from '../../lib/backtest/store'
+import { THEME, alpha } from '../../lib/backtest/theme'
 import Panel, { EmptyState } from './Panel'
 
-const UP = '#4caf50'
-const DOWN = '#ff6b6b'
+const UP = THEME.pos
+const DOWN = THEME.neg
+const ML = alpha(THEME.violet, 0.75)
 
 /**
  * Price with entry/exit markers, reusing the same charting engine as the
@@ -46,21 +48,21 @@ export default function PricePanel() {
     const chart = createChart(containerRef.current, {
       layout: {
         background: { color: 'transparent' },
-        textColor: '#8A9098',
-        fontFamily: 'var(--font-jetbrains-mono), monospace',
-        fontSize: 10,
+        textColor: THEME.muted,
+        fontFamily: THEME.font,
+        fontSize: 11,
         attributionLogo: false,
       },
       grid: {
-        vertLines: { color: 'rgba(34,38,45,0.6)' },
-        horzLines: { color: 'rgba(34,38,45,0.6)' },
+        vertLines: { color: THEME.grid },
+        horzLines: { color: THEME.grid },
       },
-      rightPriceScale: { borderColor: '#22262D', scaleMargins: { top: 0.12, bottom: 0.12 } },
-      timeScale: { borderColor: '#22262D', timeVisible: true, secondsVisible: false, rightOffset: 4 },
+      rightPriceScale: { borderColor: THEME.hair, scaleMargins: { top: 0.12, bottom: 0.12 } },
+      timeScale: { borderColor: THEME.hair, timeVisible: true, secondsVisible: false, rightOffset: 4 },
       crosshair: {
         mode: 0,
-        vertLine: { color: '#4A90A4', width: 1, style: 3, labelBackgroundColor: '#1c2027' },
-        horzLine: { color: '#4A90A4', width: 1, style: 3, labelBackgroundColor: '#1c2027' },
+        vertLine: { color: THEME.dim, width: 1, style: 3, labelBackgroundColor: THEME.panel3 },
+        horzLine: { color: THEME.dim, width: 1, style: 3, labelBackgroundColor: THEME.panel3 },
       },
       handleScale: { axisPressedMouseMove: { time: true, price: false } },
       autoSize: true,
@@ -102,6 +104,8 @@ export default function PricePanel() {
       return
     }
 
+    // Entries are arrows coloured by side; exits are circles coloured by
+    // outcome (lime for a win, coral for a loss), matching the heading legend.
     // Past ~40 trades the labels overlap into a smear and hide the candles they
     // are supposed to explain, so only the shapes survive at high trade counts.
     const labelled = result.trades.length <= 40
@@ -118,7 +122,7 @@ export default function PricePanel() {
       markers.push({
         time: t.exitTime,
         position: long ? 'aboveBar' : 'belowBar',
-        color: t.pnl >= 0 ? '#E8B339' : '#8A9098',
+        color: t.pnl >= 0 ? THEME.pos : THEME.neg,
         shape: 'circle',
         text: labelled ? `${t.pnl >= 0 ? '+' : ''}${(t.pnlPct * 100).toFixed(2)}%` : undefined,
       })
@@ -140,7 +144,7 @@ export default function PricePanel() {
     }
     if (!dataset?.ml?.pred) return
     const line = chart.addSeries(LineSeries, {
-      color: 'rgba(124,107,214,0.75)',
+      color: ML,
       lineWidth: 1,
       priceScaleId: 'ml',
       lastValueVisible: false,
@@ -168,12 +172,14 @@ export default function PricePanel() {
 
   return (
     <Panel
-      label={dataset ? `price · ${dataset.symbol} ${dataset.interval}` : 'price'}
+      label={dataset ? `Price · ${dataset.symbol} ${dataset.interval}` : 'Price'}
       right={
         result ? (
-          <span className="text-dim">
-            {result.trades.length} trades
-            {dataset?.ml && <span className="ml-2 text-violet">· rf pred</span>}
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] font-medium text-muted">
+            <span className="num">{result.trades.length} trades</span>
+            <Legend color={UP} label="Long entry, winning exit" />
+            <Legend color={DOWN} label="Short entry, losing exit" />
+            {dataset?.ml && <Legend color={THEME.violet} label="Model prediction" />}
           </span>
         ) : null
       }
@@ -183,14 +189,23 @@ export default function PricePanel() {
     >
       {/* The container is always mounted: swapping it out for a loading state
           would leave the chart's one-shot init effect with a null ref. */}
-      <div className="relative h-full w-full">
+      <div className="relative h-full w-full px-2 pb-2">
         <div ref={containerRef} className="h-full w-full" />
         {datasetLoading && !dataset && (
-          <div className="absolute inset-0 bg-panel">
+          <div className="absolute inset-0 rounded-xl bg-panel">
             <EmptyState>Loading bars…</EmptyState>
           </div>
         )}
       </div>
     </Panel>
+  )
+}
+
+function Legend({ color, label }) {
+  return (
+    <span className="flex items-center gap-1.5">
+      <span aria-hidden="true" className="h-2 w-2 flex-none rounded-full" style={{ background: color }} />
+      {label}
+    </span>
   )
 }

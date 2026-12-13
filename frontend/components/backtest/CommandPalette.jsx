@@ -5,11 +5,13 @@ import { Command } from 'cmdk'
 import { useBacktest } from '../../lib/backtest/store'
 import { strategiesForPlane, getStrategy } from '../../lib/backtest/strategies'
 import { LIVE_SYMBOLS, LIVE_INTERVALS, LIVE_PERIODS } from '../../lib/backtest/datasets'
+import { TABS } from './tabs'
 
 /**
  * ⌘K. Everything reachable by mouse is reachable here, including the parameter
  * list — which is generated from the strategy schema, so it never falls behind
- * the panel it mirrors.
+ * the panel it mirrors. The Views group is generated from the tab list the same
+ * way; picking an advanced view switches Advanced on so the view is visible.
  */
 export default function CommandPalette() {
   const open = useBacktest((s) => s.paletteOpen)
@@ -40,7 +42,7 @@ export default function CommandPalette() {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-canvas/70 pt-[12vh] backdrop-blur-[2px]" onClick={close}>
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-canvas/70 pt-[12vh] backdrop-blur-sm" onClick={close}>
       <Command
         label="Command palette"
         onClick={(e) => e.stopPropagation()}
@@ -53,18 +55,18 @@ export default function CommandPalette() {
             close()
           }
         }}
-        className="w-[min(560px,92vw)] overflow-hidden rounded-[3px] border border-hair-bright bg-panel shadow-[0_20px_60px_rgba(0,0,0,0.6)]"
+        className="w-[min(600px,92vw)] overflow-hidden rounded-2xl border border-white/10 bg-panel-3/95 shadow-[0_24px_70px_rgba(0,0,0,0.55)] backdrop-blur-xl"
         loop
       >
         <Command.Input
           autoFocus
-          placeholder="run, switch strategy, jump to a parameter…"
-          className="w-full border-b border-hair bg-panel-2 px-3 py-2.5 font-mono text-[12px] text-ink placeholder:text-dim"
+          placeholder="Run, switch strategy, jump to a parameter…"
+          className="hair-b w-full px-5 py-4 text-[14px] font-medium text-ink outline-none placeholder:text-dim"
         />
-        <Command.List className="max-h-[52vh] overflow-auto p-1">
-          <Command.Empty className="p-4 text-center font-mono text-[11px] text-dim">nothing matches</Command.Empty>
+        <Command.List className="max-h-[56vh] overflow-auto p-2">
+          <Command.Empty className="p-6 text-center text-[13px] text-muted">Nothing matches</Command.Empty>
 
-          <Group heading="run">
+          <Group heading="Run">
             <Item onSelect={act(s.run)} shortcut="R">Run backtest</Item>
             <Item onSelect={act(s.runSweep)}>Run parameter sweep</Item>
             <Item onSelect={act(s.runWalkForward)}>Run walk-forward</Item>
@@ -73,7 +75,7 @@ export default function CommandPalette() {
             <Item onSelect={act(s.toggleAutoRun)}>Toggle auto-run on parameter change</Item>
           </Group>
 
-          <Group heading="strategy">
+          <Group heading="Strategy">
             {strategiesForPlane(plane, dataset).map((st) => (
               <Item key={st.id} onSelect={act(() => s.setStrategy(st.id))} active={st.id === strategyId}>
                 {st.label} <span className="text-dim">— {st.blurb}</span>
@@ -81,7 +83,7 @@ export default function CommandPalette() {
             ))}
           </Group>
 
-          <Group heading="parameters">
+          <Group heading="Parameters">
             {strategy.params
               .filter((p) => !p.hidden && p.type === 'number')
               .map((p) => (
@@ -95,7 +97,7 @@ export default function CommandPalette() {
               ))}
           </Group>
 
-          <Group heading="dataset">
+          <Group heading="Dataset">
             <Item onSelect={act(() => s.setPlane('research'))} active={plane === 'research'}>
               Research plane — historical GEX + model predictions
             </Item>
@@ -127,22 +129,22 @@ export default function CommandPalette() {
               ))}
           </Group>
 
-          <Group heading="panels">
-            {[
-              ['blotter', 'Trade blotter'],
-              ['sweep', 'Parameter sweep'],
-              ['wf', 'Walk-forward'],
-              ['mc', 'Monte Carlo'],
-              ['costs', 'Cost sensitivity'],
-              ['rules', 'Rule builder'],
-            ].map(([id, label]) => (
-              <Item key={id} onSelect={act(() => s.setTab(id))}>
-                Show {label}
+          <Group heading="Views">
+            {TABS.map((t) => (
+              <Item
+                key={t.id}
+                onSelect={act(() => {
+                  // Advanced views are hidden until Advanced is on.
+                  if (t.advanced) s.setAdvanced(true)
+                  s.setTab(t.id)
+                })}
+              >
+                Show {t.label} <span className="text-dim">— {t.title}</span>
               </Item>
             ))}
           </Group>
 
-          <Group heading="compare">
+          <Group heading="Compare">
             {['A', 'B', 'C'].map((slot) => (
               <Item key={slot} onSelect={act(() => s.saveSlot(slot))}>
                 Pin current run to slot {slot}
@@ -150,7 +152,7 @@ export default function CommandPalette() {
             ))}
           </Group>
 
-          <Group heading="sweep cells">
+          <Group heading="Sweep cells">
             {(s.sweep.data?.cells || [])
               .slice()
               .sort((a, b) => b.sharpe - a.sharpe)
@@ -172,7 +174,7 @@ function Group({ heading, children }) {
   return (
     <Command.Group
       heading={heading}
-      className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:font-mono [&_[cmdk-group-heading]]:text-[9px] [&_[cmdk-group-heading]]:tracking-[0.14em] [&_[cmdk-group-heading]]:text-dim [&_[cmdk-group-heading]]:uppercase"
+      className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-3 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-muted"
     >
       {children}
     </Command.Group>
@@ -183,11 +185,12 @@ function Item({ children, onSelect, shortcut, active }) {
   return (
     <Command.Item
       onSelect={onSelect}
-      className={`flex cursor-pointer items-center gap-2 rounded-[2px] px-2 py-1.5 font-mono text-[11px] ${
-        active ? 'text-amber' : 'text-muted'
-      } data-[selected=true]:bg-panel-3 data-[selected=true]:text-ink`}
+      className={`flex min-h-9 cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-[13px] font-medium ${
+        active ? 'text-accent' : 'text-ink'
+      } data-[selected=true]:bg-white/10`}
     >
       <span className="flex-1 truncate">{children}</span>
+      {active && <span className="text-[11px] font-semibold text-accent">Current</span>}
       {shortcut && <span className="kbd">{shortcut}</span>}
     </Command.Item>
   )

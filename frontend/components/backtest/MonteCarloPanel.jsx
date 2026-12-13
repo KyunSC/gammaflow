@@ -7,8 +7,10 @@ import { useBacktest } from '../../lib/backtest/store'
 import { fmtPct, fmtPctAbs } from '../../lib/backtest/format'
 import { EmptyState } from './Panel'
 import useSize from './useSize'
+import { THEME, alpha } from '../../lib/backtest/theme'
 
-const MARGIN = { top: 8, right: 42, bottom: 18, left: 6 }
+const MARGIN = { top: 10, right: 50, bottom: 22, left: 6 }
+const AXIS = { fill: THEME.muted, fontSize: 11, fontFamily: THEME.font }
 
 /**
  * Block bootstrap of the realised trade sequence.
@@ -54,22 +56,22 @@ export default function MonteCarloPanel() {
   }, [mc.data, width, height])
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="hair-b flex flex-wrap items-center gap-3 bg-panel-2 px-2 py-1.5 font-mono text-[10px] text-dim">
-        <label className="flex items-center gap-1">
-          block
+    <div className="flex h-full flex-col gap-3 overflow-auto px-4 pb-4">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+        <label className="flex items-center gap-2 text-[12px] font-medium text-muted">
+          Block size
           <input
             type="number"
             min={1}
             max={50}
             value={mc.blockSize}
             onChange={(e) => setMcOption({ blockSize: Math.max(1, Math.min(50, Number(e.target.value))) })}
-            className="field !w-[42px] !px-1 !py-0.5 text-right"
+            className="field h-8 w-16 text-right"
           />
           trades
         </label>
-        <label className="flex items-center gap-1">
-          paths
+        <label className="flex items-center gap-2 text-[12px] font-medium text-muted">
+          Paths
           <input
             type="number"
             min={100}
@@ -77,15 +79,24 @@ export default function MonteCarloPanel() {
             step={100}
             value={mc.paths}
             onChange={(e) => setMcOption({ paths: Math.max(100, Math.min(5000, Number(e.target.value))) })}
-            className="field !w-[56px] !px-1 !py-0.5 text-right"
+            className="field h-8 w-20 text-right"
           />
         </label>
-        <button onClick={runMonteCarlo} disabled={mc.running || !result?.trades?.length} className="btn ml-auto">
-          {mc.running ? 'resampling…' : 'run monte carlo'}
+        <button onClick={runMonteCarlo} disabled={mc.running || !result?.trades?.length} className="btn btn-primary ml-auto">
+          {mc.running ? 'Resampling…' : 'Run Monte Carlo'}
         </button>
       </div>
 
-      <div ref={ref} className="relative min-h-0 flex-1">
+      {mc.data && !mc.error && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-medium text-muted">
+          <Key swatch={<span className="h-0.5 w-4 rounded-full" style={{ background: THEME.ink }} />}>Median path</Key>
+          <Key swatch={<span className="h-2.5 w-4 rounded-sm" style={{ background: alpha(THEME.accent, 0.32) }} />}>25th to 75th percentile</Key>
+          <Key swatch={<span className="h-2.5 w-4 rounded-sm" style={{ background: alpha(THEME.accent, 0.12) }} />}>5th to 95th percentile</Key>
+          <Key swatch={<span className="w-4 border-t-2 border-dashed" style={{ borderColor: THEME.neg }} />}>Actual final equity</Key>
+        </div>
+      )}
+
+      <div ref={ref} className="relative min-h-[160px] flex-1">
         {mc.error ? (
           <EmptyState>{mc.error}</EmptyState>
         ) : !mc.data ? (
@@ -94,7 +105,7 @@ export default function MonteCarloPanel() {
             ordering luck. 5/25/50/75/95 percentile fan.
           </EmptyState>
         ) : !geom ? null : (
-          <svg width={width} height={height}>
+          <svg width={width} height={height} className="absolute inset-0">
             <g transform={`translate(${MARGIN.left},${MARGIN.top})`}>
               <AreaClosed
                 data={geom.outer}
@@ -102,8 +113,7 @@ export default function MonteCarloPanel() {
                 y0={(d) => geom.y(d.lo)}
                 y1={(d) => geom.y(d.hi)}
                 yScale={geom.y}
-                fill="#E8B339"
-                fillOpacity={0.1}
+                fill={alpha(THEME.accent, 0.12)}
                 stroke="none"
               />
               <AreaClosed
@@ -112,43 +122,28 @@ export default function MonteCarloPanel() {
                 y0={(d) => geom.y(d.lo)}
                 y1={(d) => geom.y(d.hi)}
                 yScale={geom.y}
-                fill="#E8B339"
-                fillOpacity={0.18}
+                fill={alpha(THEME.accent, 0.2)}
                 stroke="none"
               />
-              <LinePath data={geom.median} x={(d) => geom.x(d.i)} y={(d) => geom.y(d.v)} stroke="#E8B339" strokeWidth={1.3} />
-              <line x1={0} x2={geom.innerW} y1={geom.y(1)} y2={geom.y(1)} stroke="#2E343D" strokeDasharray="3,3" />
+              <line x1={0} x2={geom.innerW} y1={geom.y(1)} y2={geom.y(1)} stroke={THEME.hairBright} strokeDasharray="3,3" />
+              <LinePath data={geom.median} x={(d) => geom.x(d.i)} y={(d) => geom.y(d.v)} stroke={THEME.ink} strokeWidth={2} />
               <line
                 x1={0}
                 x2={geom.innerW}
                 y1={geom.y(geom.observed)}
                 y2={geom.y(geom.observed)}
-                stroke="#4A90A4"
-                strokeWidth={1}
-                strokeDasharray="4,2"
+                stroke={THEME.neg}
+                strokeWidth={1.5}
+                strokeDasharray="5,4"
               />
-              <text
-                x={geom.innerW + 4}
-                y={geom.y(geom.observed)}
-                fill="#4A90A4"
-                fontSize={9}
-                dominantBaseline="middle"
-                fontFamily="var(--font-jetbrains-mono), monospace"
-              >
-                actual
+              <text x={geom.innerW + 6} y={geom.y(geom.observed)} dominantBaseline="middle" {...AXIS} fill={THEME.neg} fontWeight={600}>
+                Actual
               </text>
-              <text x={0} y={geom.innerH + 12} fill="#5A616B" fontSize={9} fontFamily="var(--font-jetbrains-mono), monospace">
-                trade 0
+              <text x={0} y={geom.innerH + 16} {...AXIS}>
+                Trade 0
               </text>
-              <text
-                x={geom.innerW}
-                y={geom.innerH + 12}
-                textAnchor="end"
-                fill="#5A616B"
-                fontSize={9}
-                fontFamily="var(--font-jetbrains-mono), monospace"
-              >
-                trade {geom.steps - 1}
+              <text x={geom.innerW} y={geom.innerH + 16} textAnchor="end" {...AXIS}>
+                Trade {geom.steps - 1}
               </text>
             </g>
           </svg>
@@ -156,14 +151,16 @@ export default function MonteCarloPanel() {
       </div>
 
       {mc.data && (
-        <div className="hair-t grid grid-cols-2 gap-x-4 gap-y-0.5 bg-panel-2 px-2 py-1.5 font-mono text-[10px] sm:grid-cols-3">
-          <Stat label="median final" value={fmtPct(mc.data.finalP50 - 1)} />
-          <Stat label="5th → 95th" value={`${fmtPct(mc.data.finalP05 - 1)} → ${fmtPct(mc.data.finalP95 - 1)}`} />
-          <Stat label="actual" value={fmtPct(mc.data.observedFinal - 1)} tone="text-cyan" />
-          <Stat label="P(loss)" value={fmtPctAbs(mc.data.probLoss)} tone={mc.data.probLoss > 0.3 ? 'text-neg' : 'text-muted'} />
-          <Stat label="median max DD" value={fmtPctAbs(mc.data.ddP50)} />
-          <Stat label="95th max DD" value={fmtPctAbs(mc.data.ddP95)} tone="text-neg" />
-          <p className="col-span-full mt-1 leading-snug text-dim">
+        <div className="flex flex-none flex-col gap-2">
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
+            <Stat label="Median final" value={fmtPct(mc.data.finalP50 - 1)} />
+            <Stat label="5th → 95th percentile" value={`${fmtPct(mc.data.finalP05 - 1)} → ${fmtPct(mc.data.finalP95 - 1)}`} />
+            <Stat label="Actual" value={fmtPct(mc.data.observedFinal - 1)} />
+            <Stat label="P(loss)" value={fmtPctAbs(mc.data.probLoss)} tone={mc.data.probLoss > 0.3 ? 'text-neg' : 'text-ink'} />
+            <Stat label="Median max drawdown" value={fmtPctAbs(mc.data.ddP50)} />
+            <Stat label="95th percentile max drawdown" value={fmtPctAbs(mc.data.ddP95)} tone="text-neg" />
+          </div>
+          <p className="max-w-[90ch] text-[12px] leading-relaxed text-muted">
             {mc.data.paths.toLocaleString()} paths, blocks of {mc.data.blockSize} trades over{' '}
             {mc.data.nTrades} realised trades. If the actual line sits near the top of the fan, the
             observed run was a good draw rather than a typical one.
@@ -174,11 +171,20 @@ export default function MonteCarloPanel() {
   )
 }
 
+function Key({ swatch, children }) {
+  return (
+    <span className="flex items-center gap-1.5">
+      {swatch}
+      {children}
+    </span>
+  )
+}
+
 function Stat({ label, value, tone }) {
   return (
-    <span className="flex items-baseline justify-between gap-2">
-      <span className="text-dim">{label}</span>
-      <span className={`num ${tone || 'text-ink'}`}>{value}</span>
-    </span>
+    <div className="tile">
+      <span className="stat-label">{label}</span>
+      <span className={`stat-value ${tone || ''}`}>{value}</span>
+    </div>
   )
 }
