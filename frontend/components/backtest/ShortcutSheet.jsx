@@ -28,7 +28,7 @@ export default function ShortcutSheet() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/70 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/70 backdrop-blur-sm"
           onClick={() => toggle(false)}
         >
           <motion.div
@@ -37,20 +37,20 @@ export default function ShortcutSheet() {
             exit={{ y: 8, opacity: 0 }}
             transition={{ duration: 0.18 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-[min(460px,92vw)] rounded-[3px] border border-hair-bright bg-panel p-4"
+            className="w-[min(480px,92vw)] rounded-2xl border border-white/10 bg-panel-3/95 p-6 shadow-[0_24px_70px_rgba(0,0,0,0.55)] backdrop-blur-xl"
           >
-            <p className="mb-3 font-mono text-[10px] tracking-[0.14em] text-dim uppercase">keyboard</p>
-            <div className="flex flex-col gap-1.5">
+            <p className="mb-4 text-[15px] font-bold text-ink">Keyboard shortcuts</p>
+            <div className="flex flex-col gap-2.5">
               {KEYS.map(([k, label]) => (
                 <div key={k} className="flex items-center gap-3">
-                  <span className="kbd w-[64px] text-center">{k}</span>
-                  <span className="font-mono text-[11px] text-muted">{label}</span>
+                  <span className="kbd w-[68px] flex-none text-center">{k}</span>
+                  <span className="text-[13px] font-medium text-ink">{label}</span>
                 </div>
               ))}
             </div>
-            <div className="mt-4 border-t border-hair pt-3 font-mono text-[10px] leading-relaxed text-dim">
+            <div className="mt-5 rounded-xl bg-white/5 px-4 py-3 text-[12px] leading-relaxed text-muted">
               <p>
-                <span className="text-amber">runs:{runCount.toLocaleString()}</span> counts every
+                <span className="font-bold text-ink">Runs: {runCount.toLocaleString()}</span> counts every
                 simulation this session — single runs, sweep cells and walk-forward trials alike.
               </p>
               <p className="mt-1">

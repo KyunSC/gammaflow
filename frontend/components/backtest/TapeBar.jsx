@@ -5,9 +5,10 @@ import Link from 'next/link'
 import { useBacktest } from '../../lib/backtest/store'
 import { fmtDateRange } from '../../lib/backtest/format'
 import { shareUrl } from '../../lib/backtest/share'
+import { tabsFor, visibleTab } from './tabs'
 
 /**
- * The tape: what is loaded, how long the last run took, and how many runs this
+ * The page header: the view tabs, what is loaded, how long the last run took, and how many runs this
  * session has burned.
  *
  * `runs:N` is not a vanity counter. Every run, every sweep cell and every
@@ -26,6 +27,8 @@ export default function TapeBar() {
   const toggleShortcuts = useBacktest((s) => s.toggleShortcuts)
   const advanced = useBacktest((s) => s.advanced)
   const setAdvanced = useBacktest((s) => s.setAdvanced)
+  const activeTab = useBacktest((s) => s.activeTab)
+  const setTab = useBacktest((s) => s.setTab)
   const [copied, setCopied] = useState(false)
 
   // The Clipboard API rejects on insecure origins and when permission is
@@ -46,84 +49,98 @@ export default function TapeBar() {
     setTimeout(() => setCopied(false), 1800)
   }
 
-  const snooping = runCount > 300 ? 'text-neg' : runCount > 80 ? 'text-amber' : 'text-dim'
+  const snooping = runCount > 300 ? 'text-neg' : runCount > 80 ? 'text-warn' : 'text-muted'
+
+  const tab = visibleTab(activeTab, advanced)
 
   return (
-    <div className="hair-b relative flex flex-wrap items-center gap-x-3 gap-y-1 bg-panel px-3 py-1.5 font-mono text-[11px]">
-      <Link
-        href="/"
-        className="tracking-[0.18em] text-amber uppercase no-underline text-glow hover:text-ink"
-        title="Back to dashboard"
-      >
-        backtester
+    <header className="flex flex-wrap items-center gap-x-2 gap-y-2 px-5 py-4 text-[12px]">
+      <Link href="/" className="mr-2 text-[20px] font-extrabold text-ink no-underline hover:text-accent" title="Back to dashboard">
+        Backtester
       </Link>
 
-      {dataset ? (
-        <span className="flex flex-wrap items-center gap-x-2 text-muted">
-          <span className="text-ink">{dataset.symbol}</span>
-          <Sep />
-          <span>{dataset.interval}</span>
-          <Sep />
-          <span>{fmtDateRange(dataset.start, dataset.end)}</span>
-          <Sep />
-          <span className="num">{dataset.n.toLocaleString()}</span>
-          <span className="text-dim">bars</span>
-          <Sep />
-          <span className={dataset.plane === 'research' ? 'text-violet' : 'text-cyan'}>
-            {dataset.plane === 'research' ? (dataset.example ? 'sample data' : 'historical + gex') : 'live prices'}
-          </span>
-        </span>
-      ) : (
-        <span className="text-dim">no dataset</span>
-      )}
+      <nav className="flex flex-wrap items-center gap-2" aria-label="Views">
+        {tabsFor(advanced).map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id)}
+            aria-pressed={tab === t.id}
+            title={t.title}
+            className={`btn btn-lg ${tab === t.id ? 'btn-active' : ''}`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </nav>
 
-      <span className="ml-auto flex items-center gap-3">
-        {running && <span className="text-amber">running…</span>}
+      <span className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-2 font-medium text-muted">
+        {dataset ? (
+          <span className="flex flex-wrap items-center gap-x-1.5">
+            <span className="font-bold text-ink">{dataset.symbol}</span>
+            <Sep />
+            <span>{dataset.interval}</span>
+            <Sep />
+            <span>{fmtDateRange(dataset.start, dataset.end)}</span>
+            <Sep />
+            <span>{dataset.n.toLocaleString()} bars</span>
+            <Sep />
+            <span className={dataset.simulated ? 'font-semibold text-warn' : dataset.plane === 'research' ? 'text-violet' : 'text-cyan'}>
+              {dataset.simulated ? 'simulated data (demo)' : dataset.plane === 'research' ? (dataset.example ? 'sample data' : 'historical + gex') : 'live prices'}
+            </span>
+          </span>
+        ) : (
+          <span>No dataset</span>
+        )}
+
+        {running && <span className="font-bold text-accent">Running…</span>}
         {advanced && (
           <>
-            {!running && <span className="text-dim">{lastRunMs.toFixed(0)}ms</span>}
+            {!running && <span>{lastRunMs.toFixed(0)} ms</span>}
             <button
               onClick={() => useBacktest.getState().toggleShortcuts(true)}
-              className={`${snooping} hover:text-ink`}
+              className={`${snooping} font-bold hover:text-ink`}
               title="Runs this session — every sweep cell counts. Data-snooping tally."
             >
-              runs:{runCount.toLocaleString()}
+              {runCount.toLocaleString()} runs
             </button>
             <button
+              role="switch"
+              aria-checked={autoRun}
               onClick={toggleAutoRun}
-              className={autoRun ? 'text-cyan' : 'text-dim'}
+              className="flex items-center gap-2 hover:text-ink"
               title="Re-run automatically when a parameter changes"
             >
-              auto{autoRun ? '✓' : '✕'}
+              <span className="switch pointer-events-none" aria-checked={autoRun} />
+              Auto-run
             </button>
           </>
         )}
-        <button onClick={copyShare} className="text-dim hover:text-ink" title="Copy a link that reproduces this run">
-          {copied ? <span className="text-pos">{copied}</span> : 'share'}
-        </button>
         <button
           role="switch"
           aria-checked={advanced}
           onClick={() => setAdvanced(!advanced)}
-          className={`flex items-center gap-1.5 ${advanced ? 'text-amber' : 'text-dim'} hover:text-ink`}
+          className={`flex items-center gap-2 ${advanced ? 'text-ink' : ''} hover:text-ink`}
           title="Show research tools: parameter sweeps, walk-forward, Monte Carlo, cost ladder, prop-firm accounts, custom rules, A/B/C compare"
         >
           <span className="switch pointer-events-none" aria-checked={advanced} />
-          advanced
+          Advanced
+        </button>
+        <button onClick={copyShare} className="btn btn-lg" title="Copy a link that reproduces this run">
+          {copied ? <span className="text-pos">{copied === 'copied' ? 'Copied' : 'In URL bar'}</span> : 'Share'}
         </button>
         {advanced && (
           <>
-            <button onClick={() => toggleShortcuts(true)} className="text-dim hover:text-ink" title="Keyboard shortcuts">
+            <button onClick={() => toggleShortcuts(true)} className="btn btn-lg !px-3" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">
               ?
             </button>
-            <button onClick={() => togglePalette(true)} className="kbd hover:text-ink">
+            <button onClick={() => togglePalette(true)} className="btn btn-lg" title="Command palette">
               ⌘K
             </button>
           </>
         )}
       </span>
-    </div>
+    </header>
   )
 }
 
-const Sep = () => <span className="text-hair-bright">·</span>
+const Sep = () => <span className="text-dim" aria-hidden="true">·</span>

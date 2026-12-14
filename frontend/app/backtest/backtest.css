@@ -1,5 +1,6 @@
 /**
- * Terminal styling for /backtest.
+ * Styling for /backtest: dark canvas, rounded glass panels, one lime accent
+ * that doubles as "positive" and a coral for "negative".
  *
  * Tailwind's `preflight.css` is deliberately NOT imported: it would reset the
  * 1,055 lines of hand-written styling the dashboard and ticker pages rely on.
@@ -18,42 +19,45 @@
 
 @theme {
   /* Canvas and structure */
-  --color-canvas: #0b0c0e;
-  --color-panel: #131519;
-  --color-panel-2: #171a1f;
-  --color-panel-3: #1c2027;
-  --color-hair: #22262d;
-  --color-hair-bright: #2e343d;
+  --color-canvas: #0e0f13;
+  --color-panel: #16181f;
+  --color-panel-2: #1c1f28;
+  --color-panel-3: #252935;
+  --color-hair: #272b36;
+  --color-hair-bright: #3a3f4d;
 
-  /* Phosphor amber leads; the dashboard's cyan and P/L greens stay so the
-     terminal reads as part of the same app rather than a bolt-on. */
-  --color-amber: #e8b339;
-  --color-amber-dim: #8a6a22;
-  --color-cyan: #4a90a4;
-  --color-pos: #4caf50;
-  --color-neg: #ff6b6b;
-  --color-violet: #7c6bd6;
+  /* One accent. It is also the "up" colour, so a profit and a primary action
+     read the same way; coral is the only other loud colour. */
+  --color-accent: #b6f36a;
+  --color-accent-dim: #6f9440;
+  --color-cyan: #8ab4ff;
+  --color-pos: #b6f36a;
+  --color-neg: #ff7a59;
+  --color-violet: #b79cff;
+  --color-warn: #f2c14e;
 
-  /* Type */
-  --color-ink: #e6e8eb;
-  --color-muted: #8a9098;
-  --color-dim: #5a616b;
+  /* Type. `dim` is still readable (4.5:1 on a panel): it is used for labels. */
+  --color-ink: #f4f5f7;
+  --color-muted: #a3a8b5;
+  --color-dim: #8e94a3;
 
-  --font-mono: var(--font-jetbrains-mono), ui-monospace, 'SF Mono', Menlo, monospace;
-  --font-sans: var(--font-inter), -apple-system, BlinkMacSystemFont, sans-serif;
+  /* One family everywhere. `font-mono` stays as a utility name for "this is a
+     number or a code-like value" and only switches on tabular figures. */
+  --font-sans: var(--font-manrope), -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: var(--font-manrope), -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 
-  --radius-panel: 3px;
+  --radius-panel: 16px;
 }
 
 @layer base {
-  /* Scoped resets — the parts of preflight the terminal needs, and nothing
-     that could escape this route. */
+  /* Scoped resets — the parts of preflight the page needs, and nothing that
+     could escape this route. */
   .bt-root {
     background: var(--color-canvas);
     color: var(--color-ink);
     font-family: var(--font-sans);
     font-size: 13px;
-    font-feature-settings: 'tnum' 1, 'ss01' 1;
+    font-variant-numeric: tabular-nums;
     min-height: 100vh;
   }
 
@@ -66,6 +70,11 @@
     background: none;
     border: none;
     outline: none;
+  }
+
+  .bt-root :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
   }
 
   .bt-root button {
@@ -82,6 +91,10 @@
     -webkit-appearance: none;
   }
 
+  .bt-root input[type='range'] {
+    accent-color: var(--color-accent);
+  }
+
   .bt-root svg {
     display: block;
   }
@@ -91,21 +104,21 @@
     height: 8px;
   }
   .bt-root ::-webkit-scrollbar-track {
-    background: var(--color-canvas);
+    background: transparent;
   }
   .bt-root ::-webkit-scrollbar-thumb {
     background: var(--color-hair-bright);
     border-radius: 4px;
   }
   .bt-root ::-webkit-scrollbar-thumb:hover {
-    background: #3b424c;
+    background: #4a5060;
   }
 }
 
 @layer components {
   .panel {
     background: var(--color-panel);
-    border: 1px solid var(--color-hair);
+    border: 1px solid rgba(255, 255, 255, 0.07);
     border-radius: var(--radius-panel);
     display: flex;
     flex-direction: column;
@@ -113,20 +126,59 @@
     overflow: hidden;
   }
 
-  /* Every panel is titled the same way: 10px, uppercase, tracked. */
+  /* The gap between two panels doubles as a drag handle: invisible until
+     hovered, then a short accent bar. */
+  .bt-sep {
+    position: relative;
+    flex: none;
+    outline: none;
+  }
+  .bt-sep-x {
+    width: 12px;
+  }
+  .bt-sep-y {
+    height: 12px;
+  }
+  .bt-sep::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    border-radius: 2px;
+    background: var(--color-accent);
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+  .bt-sep-x::after {
+    width: 3px;
+    height: 48px;
+    max-height: 60%;
+  }
+  .bt-sep-y::after {
+    height: 3px;
+    width: 48px;
+    max-width: 60%;
+  }
+  .bt-sep:hover::after,
+  .bt-sep:focus-visible::after,
+  .bt-sep[data-separator='hover']::after {
+    opacity: 0.6;
+  }
+  .bt-sep[data-separator='active']::after {
+    opacity: 1;
+  }
+
+  /* Every panel is titled the same way: a plain bold heading, sentence case. */
   .panel-label {
-    font-family: var(--font-mono);
-    font-size: 10px;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--color-dim);
-    padding: 7px 10px;
-    border-bottom: 1px solid var(--color-hair);
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--color-ink);
+    padding: 14px 16px 8px;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     flex: none;
-    background: linear-gradient(180deg, var(--color-panel-2), var(--color-panel));
   }
 
   .panel-body {
@@ -135,81 +187,121 @@
     overflow: auto;
   }
 
-  /* Numbers: mono, tabular, right-aligned by default. */
+  /* A quiet inset card inside a panel: one statistic, one group of controls. */
+  .tile {
+    background: var(--color-panel-2);
+    border-radius: 14px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  /* The label over a number, and the number. Use these instead of ad-hoc
+     uppercase micro-labels. */
+  .stat-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--color-muted);
+  }
+  .stat-value {
+    font-size: 22px;
+    font-weight: 800;
+    line-height: 1.1;
+    color: var(--color-ink);
+  }
+
+  /* Numbers: tabular, right-aligned by default. */
   .num {
-    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
     text-align: right;
   }
 
   .kbd {
-    font-family: var(--font-mono);
-    font-size: 10px;
-    padding: 1px 4px;
-    border: 1px solid var(--color-hair-bright);
-    border-radius: 2px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 6px;
     color: var(--color-muted);
-    background: var(--color-panel-3);
+    background: rgba(255, 255, 255, 0.08);
   }
 
   .btn {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    padding: 5px 10px;
-    border: 1px solid var(--color-hair-bright);
-    border-radius: 2px;
-    color: var(--color-muted);
-    background: var(--color-panel-2);
-    transition: color 0.12s, border-color 0.12s, background 0.12s;
+    font-size: 12px;
+    font-weight: 600;
+    min-height: 32px;
+    padding: 0 12px;
+    border-radius: 10px;
+    color: var(--color-ink);
+    background: rgba(255, 255, 255, 0.08);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+    transition: color 0.12s, background 0.12s;
   }
   .btn:hover:not(:disabled) {
-    color: var(--color-ink);
-    border-color: var(--color-dim);
-    background: var(--color-panel-3);
+    background: rgba(255, 255, 255, 0.16);
   }
   .btn-primary {
-    color: var(--color-canvas);
-    background: var(--color-amber);
-    border-color: var(--color-amber);
-    font-weight: 600;
+    color: #10140a;
+    background: var(--color-accent);
+    font-weight: 700;
   }
   .btn-primary:hover:not(:disabled) {
-    color: var(--color-canvas);
-    background: #f2c04a;
-    border-color: #f2c04a;
+    color: #10140a;
+    background: #c7f887;
   }
-  .btn-active {
-    color: var(--color-amber);
-    border-color: var(--color-amber-dim);
-    background: rgba(232, 179, 57, 0.09);
+  /* The selected option in a group of buttons. */
+  .btn-active,
+  .btn-active:hover:not(:disabled) {
+    color: var(--color-canvas);
+    background: var(--color-ink);
+  }
+  /* Header-sized buttons: page tabs and the main actions. */
+  .btn-lg {
+    font-size: 13px;
+    min-height: 40px;
+    padding: 0 16px;
+    border-radius: 12px;
   }
 
   .field {
-    font-family: var(--font-mono);
     font-size: 12px;
-    background: var(--color-canvas);
-    border: 1px solid var(--color-hair);
-    border-radius: 2px;
-    padding: 4px 6px;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    padding: 6px 8px;
     width: 100%;
   }
   .field:focus {
-    border-color: var(--color-amber-dim);
+    background: rgba(255, 255, 255, 0.14);
+  }
+  .bt-root select.field {
+    padding-right: 22px;
+    background-image: linear-gradient(45deg, transparent 50%, var(--color-muted) 50%),
+      linear-gradient(135deg, var(--color-muted) 50%, transparent 50%);
+    background-position: calc(100% - 12px) 55%, calc(100% - 8px) 55%;
+    background-size: 4px 4px, 4px 4px;
+    background-repeat: no-repeat;
+  }
+  .bt-root select.field option {
+    background: var(--color-panel-3);
+    color: var(--color-ink);
   }
 
   .chip {
-    font-family: var(--font-mono);
     font-size: 11px;
-    background: var(--color-panel-3);
-    border: 1px solid var(--color-hair-bright);
-    border-radius: 2px;
-    padding: 3px 6px;
+    font-weight: 500;
+    background: rgba(255, 255, 255, 0.08);
+    border-radius: 999px;
+    padding: 4px 10px;
     color: var(--color-ink);
   }
   .chip:hover {
-    border-color: var(--color-dim);
+    background: rgba(255, 255, 255, 0.16);
   }
 
   .hair-t {
@@ -222,35 +314,33 @@
     border-left: 1px solid var(--color-hair);
   }
 
-  /* On/off pill — quieter than a full-width button for boolean settings. */
+  /* On/off pill for boolean settings. */
   .switch {
     position: relative;
-    width: 28px;
-    height: 16px;
+    width: 40px;
+    height: 22px;
     flex: none;
     border-radius: 999px;
-    border: 1px solid var(--color-hair-bright);
-    background: var(--color-panel-3);
-    transition: background 0.12s, border-color 0.12s;
+    background: var(--color-hair-bright);
+    transition: background 0.12s;
   }
   .switch::after {
     content: '';
     position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 10px;
-    height: 10px;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
     border-radius: 999px;
-    background: var(--color-dim);
+    background: var(--color-ink);
     transition: transform 0.12s, background 0.12s;
   }
   .switch[aria-checked='true'] {
-    background: rgba(232, 179, 57, 0.18);
-    border-color: var(--color-amber-dim);
+    background: var(--color-accent);
   }
   .switch[aria-checked='true']::after {
-    transform: translateX(12px);
-    background: var(--color-amber);
+    transform: translateX(18px);
+    background: #10140a;
   }
 
   /* Collapsible sidebar sections: hide the default marker, draw our own. */
@@ -267,45 +357,6 @@
   .bt-details[open] > summary .bt-caret {
     transform: rotate(90deg);
   }
-}
-
-@layer utilities {
-  /* Scanline wash — barely visible, but it is what makes the surface read as a
-     CRT rather than a dark web page. */
-  .scanlines::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    background: repeating-linear-gradient(
-      0deg,
-      rgba(255, 255, 255, 0.012) 0px,
-      rgba(255, 255, 255, 0.012) 1px,
-      transparent 1px,
-      transparent 3px
-    );
-  }
-
-  .text-glow {
-    text-shadow: 0 0 12px rgba(232, 179, 57, 0.35);
-  }
-}
-
-/* react-resizable-panels handles are unstyled by default. */
-.bt-resize-handle {
-  position: relative;
-  background: var(--color-hair);
-  transition: background 0.15s;
-}
-.bt-resize-handle[data-panel-group-direction='horizontal'] {
-  width: 3px;
-}
-.bt-resize-handle[data-panel-group-direction='vertical'] {
-  height: 3px;
-}
-.bt-resize-handle:hover,
-.bt-resize-handle[data-resize-handle-active] {
-  background: var(--color-amber-dim);
 }
 
 @media (prefers-reduced-motion: reduce) {

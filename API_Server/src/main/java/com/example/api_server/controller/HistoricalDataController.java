@@ -59,6 +59,28 @@ public class HistoricalDataController {
     @GetMapping("/recent")
     @RateLimiter(name = "marketDataApi")
     public HistoricalDataResponse getRecent1mBars(@RequestParam String symbol) {
+        // Crypto bars come from London Strategic Edge (USDT prices, volume in coins). Yahoo's
+        // BTC-USD is another feed in other units, and the chart splices these bars over the last
+        // day of what it holds, so crypto gets nothing here; /since keeps its candle moving.
+        if (symbol != null && symbol.toUpperCase(java.util.Locale.ROOT).endsWith("-USD")) {
+            return new HistoricalDataResponse(symbol.toUpperCase(java.util.Locale.ROOT), "1d", "1m",
+                    java.time.LocalDateTime.now().format(
+                            java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")),
+                    java.util.List.of());
+        }
         return liveHistoricalService.getRecent1mBars(symbol);
+    }
+
+    /**
+     * About three months of daily bars for ^VIX or ^VXN, fetched live from Yahoo (^VXN is not ingested).
+     * Feeds the chart's IV-wall indicator. Any other symbol is a 400.
+     */
+    @GetMapping("/vol-index")
+    @RateLimiter(name = "marketDataApi")
+    public org.springframework.http.ResponseEntity<HistoricalDataResponse> getVolIndexDaily(@RequestParam String symbol) {
+        if (!LiveHistoricalService.VOL_INDICES.contains(symbol.toUpperCase())) {
+            return org.springframework.http.ResponseEntity.badRequest().build();
+        }
+        return org.springframework.http.ResponseEntity.ok(liveHistoricalService.getVolIndexDaily(symbol));
     }
 }

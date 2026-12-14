@@ -4,8 +4,8 @@ import { motion } from 'framer-motion'
 import { useBacktest } from '../../lib/backtest/store'
 
 /**
- * Panel shell. Every panel in the terminal wears the same 10px tracked label,
- * so the eye can find a panel by its title strip alone.
+ * Panel shell: a rounded card with one plain bold heading. `right` sits on the
+ * heading row (a legend, a few buttons).
  */
 export default function Panel({ label, right, children, className = '', bodyClassName = '', delay = 0, scroll = true }) {
   return (
@@ -29,7 +29,7 @@ export default function Panel({ label, right, children, className = '', bodyClas
 export function EmptyState({ children, action }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-      <p className="max-w-[38ch] font-mono text-[11px] leading-relaxed text-dim">{children}</p>
+      <p className="max-w-[42ch] text-[13px] leading-relaxed text-muted">{children}</p>
       {action}
     </div>
   )
@@ -47,7 +47,7 @@ export function NoRunYet({ what = 'Results' }) {
 
 export function PanelError({ children }) {
   return (
-    <div className="m-2 rounded-[2px] border border-neg/40 bg-neg/5 p-2 font-mono text-[11px] text-neg">
+    <div role="alert" className="mx-5 mb-3 flex flex-wrap items-center rounded-xl bg-neg/10 px-4 py-2.5 text-[12px] font-medium text-neg">
       {children}
     </div>
   )

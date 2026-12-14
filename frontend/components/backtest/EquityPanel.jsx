@@ -8,10 +8,12 @@ import { LinearGradient } from '@visx/gradient'
 import { AxisBottom, AxisLeft } from '@visx/axis'
 import { useBacktest } from '../../lib/backtest/store'
 import { fmtMoney, fmtPct, fmtDate, fmtTime } from '../../lib/backtest/format'
+import { THEME } from '../../lib/backtest/theme'
 import Panel, { NoRunYet } from './Panel'
 import useSize from './useSize'
 
-const MARGIN = { top: 6, right: 46, bottom: 16, left: 4 }
+const MARGIN = { top: 8, right: 52, bottom: 24, left: 8 }
+const TICK = { fill: THEME.muted, fontSize: 11, fontFamily: THEME.font }
 const DD_SHARE = 0.3
 
 /**
@@ -79,13 +81,14 @@ export default function EquityPanel() {
 
   return (
     <Panel
-      label="equity + drawdown"
+      label="Equity and drawdown"
       right={
         result ? (
-          <span className="flex items-center gap-2 text-[9px]">
-            <Legend color="#E8B339" label="strategy" />
-            <Legend color="#5A616B" label={`${dataset?.symbol} hold`} dashed />
-            {geom?.stitched && <Legend color="#7C6BD6" label="wf oos" />}
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] font-medium text-muted">
+            <Legend color={THEME.accent} label="Strategy" />
+            <Legend color={THEME.muted} label={`${dataset?.symbol} buy and hold`} dashed />
+            {geom?.stitched && <Legend color={THEME.violet} label="Walk-forward out-of-sample" />}
+            <Legend color={THEME.neg} label="Drawdown" />
           </span>
         ) : null
       }
@@ -105,8 +108,8 @@ export default function EquityPanel() {
               onMouseLeave={() => setHover(null)}
               className="cursor-crosshair"
             >
-              <LinearGradient id="bt-eq-fill" from="#E8B339" fromOpacity={0.16} to="#E8B339" toOpacity={0} />
-              <LinearGradient id="bt-dd-fill" from="#ff6b6b" fromOpacity={0.06} to="#ff6b6b" toOpacity={0.28} />
+              <LinearGradient id="bt-eq-fill" from={THEME.accent} fromOpacity={0.18} to={THEME.accent} toOpacity={0} />
+              <LinearGradient id="bt-dd-fill" from={THEME.neg} fromOpacity={0.06} to={THEME.neg} toOpacity={0.28} />
 
               <g transform={`translate(${MARGIN.left},${MARGIN.top})`}>
                 {/* equity */}
@@ -122,17 +125,17 @@ export default function EquityPanel() {
                   data={geom.pts}
                   x={(d) => geom.x(d.i)}
                   y={(d) => geom.y(d.b)}
-                  stroke="#5A616B"
-                  strokeWidth={1}
-                  strokeDasharray="3,3"
+                  stroke={THEME.muted}
+                  strokeWidth={1.25}
+                  strokeDasharray="4,4"
                 />
                 {geom.stitched && (
                   <LinePath
                     data={geom.stitched}
                     x={(d) => geom.x(d.i)}
                     y={(d) => geom.y(d.v)}
-                    stroke="#7C6BD6"
-                    strokeWidth={1.25}
+                    stroke={THEME.violet}
+                    strokeWidth={1.5}
                     strokeOpacity={0.9}
                   />
                 )}
@@ -142,28 +145,22 @@ export default function EquityPanel() {
                       key={`${result.config.strategyId}-${result.metrics.finalEquity.toFixed(2)}`}
                       d={path(geom.pts) || ''}
                       fill="none"
-                      stroke="#E8B339"
-                      strokeWidth={1.4}
+                      stroke={THEME.accent}
+                      strokeWidth={2}
                       initial={{ pathLength: 0 }}
                       animate={{ pathLength: 1 }}
                       transition={{ duration: 0.7, ease: 'easeOut' }}
                     />
                   )}
                 </LinePath>
-                <line x1={0} x2={geom.innerW} y1={geom.y(result.config.costs.initialCapital)} y2={geom.y(result.config.costs.initialCapital)} stroke="#2E343D" strokeWidth={1} />
+                <line x1={0} x2={geom.innerW} y1={geom.y(result.config.costs.initialCapital)} y2={geom.y(result.config.costs.initialCapital)} stroke={THEME.hairBright} strokeWidth={1} />
                 <AxisLeft
                   scale={geom.y}
                   left={geom.innerW}
                   numTicks={3}
                   hideAxisLine
                   hideTicks
-                  tickLabelProps={() => ({
-                    fill: '#5A616B',
-                    fontSize: 9,
-                    fontFamily: 'var(--font-jetbrains-mono), monospace',
-                    dx: 4,
-                    textAnchor: 'start',
-                  })}
+                  tickLabelProps={() => ({ ...TICK, dx: 6, textAnchor: 'start' })}
                   tickFormat={(v) => `${(v / 1000).toFixed(0)}k`}
                 />
 
@@ -175,9 +172,9 @@ export default function EquityPanel() {
                     y={(d) => geom.yDd(d.dd)}
                     yScale={geom.yDd}
                     fill="url(#bt-dd-fill)"
-                    stroke="#ff6b6b"
-                    strokeWidth={0.75}
-                    strokeOpacity={0.55}
+                    stroke={THEME.neg}
+                    strokeWidth={1}
+                    strokeOpacity={0.7}
                   />
                   <AxisLeft
                     scale={geom.yDd}
@@ -185,13 +182,7 @@ export default function EquityPanel() {
                     numTicks={2}
                     hideAxisLine
                     hideTicks
-                    tickLabelProps={() => ({
-                      fill: '#5A616B',
-                      fontSize: 9,
-                      fontFamily: 'var(--font-jetbrains-mono), monospace',
-                      dx: 4,
-                      textAnchor: 'start',
-                    })}
+                    tickLabelProps={() => ({ ...TICK, dx: 6, textAnchor: 'start' })}
                     tickFormat={(v) => `${(v * 100).toFixed(0)}%`}
                   />
                 </g>
@@ -200,14 +191,10 @@ export default function EquityPanel() {
                   top={geom.innerH}
                   scale={geom.x}
                   numTicks={Math.max(2, Math.floor(geom.innerW / 110))}
-                  stroke="#22262D"
-                  tickStroke="#22262D"
-                  tickLabelProps={() => ({
-                    fill: '#5A616B',
-                    fontSize: 9,
-                    fontFamily: 'var(--font-jetbrains-mono), monospace',
-                    textAnchor: 'middle',
-                  })}
+                  stroke={THEME.grid}
+                  hideTicks
+                  tickLength={4}
+                  tickLabelProps={() => ({ ...TICK, textAnchor: 'middle' })}
                   tickFormat={(v) => fmtDate(dataset.time[Math.round(v)])}
                 />
 
@@ -217,7 +204,7 @@ export default function EquityPanel() {
                     x2={geom.x(hover.i)}
                     y1={0}
                     y2={geom.innerH}
-                    stroke="#4A90A4"
+                    stroke={THEME.dim}
                     strokeWidth={1}
                     strokeDasharray="2,3"
                   />
@@ -226,11 +213,14 @@ export default function EquityPanel() {
             </svg>
 
             {hover && (
-              <div className="pointer-events-none absolute top-1 left-1 rounded-[2px] border border-hair bg-panel-3/95 px-2 py-1 font-mono text-[10px]">
-                <div className="text-dim">{fmtTime(dataset.time[hover.i])}</div>
-                <div className="text-amber">{fmtMoney(hover.e)}</div>
-                <div className="text-dim">
-                  b&h {fmtMoney(hover.b)} · dd <span className="text-neg">{fmtPct(hover.dd)}</span>
+              <div className="tile pointer-events-none absolute top-1 left-3 bg-panel-3/95 text-[12px] shadow-lg">
+                <div className="stat-label">{fmtTime(dataset.time[hover.i])}</div>
+                <div className="text-[15px] font-extrabold text-ink">{fmtMoney(hover.e)}</div>
+                <div className="font-medium text-muted">
+                  Buy and hold <span className="font-semibold text-ink">{fmtMoney(hover.b)}</span>
+                </div>
+                <div className="font-medium text-muted">
+                  Drawdown <span className="font-semibold text-neg">{fmtPct(hover.dd)}</span>
                 </div>
               </div>
             )}
@@ -241,12 +231,17 @@ export default function EquityPanel() {
   )
 }
 
+/** Heading-row legend entry: a coloured dot, or a short dashed stroke for the dashed benchmark line. */
 function Legend({ color, label, dashed }) {
   return (
-    <span className="flex items-center gap-1 text-dim">
-      <svg width="12" height="4">
-        <line x1="0" y1="2" x2="12" y2="2" stroke={color} strokeWidth="1.5" strokeDasharray={dashed ? '3,2' : undefined} />
-      </svg>
+    <span className="flex items-center gap-1.5">
+      {dashed ? (
+        <svg width="14" height="8" aria-hidden="true" className="flex-none">
+          <line x1="0" y1="4" x2="14" y2="4" stroke={color} strokeWidth="2" strokeDasharray="4,3" />
+        </svg>
+      ) : (
+        <span aria-hidden="true" className="h-2 w-2 flex-none rounded-full" style={{ background: color }} />
+      )}
       {label}
     </span>
   )

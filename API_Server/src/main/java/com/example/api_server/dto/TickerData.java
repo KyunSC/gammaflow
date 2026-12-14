@@ -5,6 +5,17 @@ public class TickerData {
     private Double price;
     private Long volume;
     private Double previousClose;
+    /** True for a SIMULATED quote (public demo crypto); null otherwise and then left out of the JSON. */
+    private Boolean simulated;
+
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    public Boolean getSimulated() {
+        return simulated;
+    }
+
+    public void setSimulated(Boolean simulated) {
+        this.simulated = simulated;
+    }
 
     public String getSymbol() {
         return symbol;

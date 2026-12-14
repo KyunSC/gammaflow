@@ -13,6 +13,16 @@ public class HistoricalDataResponse {
     public void setUnavailable(boolean unavailable) { this.unavailable = unavailable; }
 
     /**
+     * True when the bars are SIMULATED (generated for the public demo, where the real crypto
+     * source may not be shown), null otherwise, and then left out of the JSON: every response
+     * that is not simulated keeps its exact shape.
+     */
+    private Boolean simulated;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    public Boolean getSimulated() { return simulated; }
+    public void setSimulated(Boolean simulated) { this.simulated = simulated; }
+
+    /**
      * Epoch-second of the most recent {@code fetched_at} the server has seen
      * for this symbol/interval. Clients echo this back on the next /since
      * call so the server can short-circuit when ingestion hasn't advanced.
