@@ -7,6 +7,29 @@
       "Bash(*batch.submit_job*)",
       "Bash(*databento_fetch.py*--download*)",
       "Bash(*timeseries.get_range*)"
+    ],
+    "allow": [
+      "Bash(npm test)",
+      "Bash(npm run build)",
+      "Bash(./mvnw test)",
+      "Bash(mvn test)"
+    ],
+    "deny": [
+      "Read(**/.env)",
+      "Read(**/.env.*)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/session-start.sh"
+          }
+        ]
+      }
     ]
   }
 }

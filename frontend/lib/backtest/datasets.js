@@ -12,6 +12,8 @@
  */
 
 import { INTERVAL_SECONDS } from './time'
+import { DATA_SOURCE } from '../dataSource.mjs'
+import { sweepLegacyCaches } from '../legacyCacheSweep.mjs'
 
 const NA = Number.NaN
 export const ENGINE_VERSION = '2'
@@ -40,7 +42,7 @@ export function validateDataset(j) {
 }
 
 async function fetchJson(url, signal) {
-  const key = `backtestCache:${url}`
+  const key = `backtestCache:${DATA_SOURCE}:${url}`
   try {
     const res = await fetch(url, { signal, cache: 'no-cache' })
     if (!res.ok) {
@@ -51,6 +53,7 @@ async function fetchJson(url, signal) {
     }
     const data = await res.json()
     if (url.startsWith('/api/backtest/')) {
+      sweepLegacyCaches()
       try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), data })) } catch { /* Storage is optional. */ }
     }
     return data
@@ -129,6 +132,8 @@ export async function loadLiveDataset({ symbol, period, interval, signal }) {
   ds.end = ds.time[ds.n - 1] * 1000
   ds.note = ds.simulated
     ? 'Simulated data (demo) — generated bars, not market history. Results are meaningless.'
+    : json.synthetic
+    ? 'Live plane — synthetic OHLCV (public build, not market data). No historical GEX.'
     : 'Live plane — DB-backed OHLCV. No historical GEX.'
   return ds
 }
@@ -189,7 +194,8 @@ export async function loadResearchDataset({ symbol, id, signal, example = false 
     horizonMinutes: j.horizonMinutes,
     start: Date.parse(j.start),
     end: Date.parse(j.end),
-    note: `${example ? 'Bundled example' : 'Backend dataset'} — ${j.bars} bars. Generated ${j.generatedAt}.`,
+    synthetic: Boolean(j.synthetic),
+    note: `${example ? 'Bundled example' : 'Backend dataset'}${j.synthetic ? ' (synthetic, not market data)' : ''} — ${j.bars} bars. Generated ${j.generatedAt}.`,
   }
 }
 
