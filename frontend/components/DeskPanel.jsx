@@ -1,10 +1,11 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { ivWallSeries } from '../lib/ivWalls'
+import { ivWallSeries, etDateKey } from '../lib/ivWalls'
 import { deskPlan, measureGap, targetSession, orderLines, gapLabel, DEFAULT_ACCOUNTS } from '../lib/ivWallDesk'
+import { sizingAccounts } from '../lib/propAccounts'
+import AccountsPanel from './AccountsPanel'
 
-const ACCOUNTS_KEY = 'ivDeskAccounts'
 const f2 = x => (Number.isFinite(x) ? x.toFixed(2) : '–')
 const clock = t => new Date(t * 1000).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hour12: false })
 
@@ -13,14 +14,6 @@ async function getJson(url) {
   const j = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`)
   return j
-}
-
-function loadAccounts() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(ACCOUNTS_KEY))
-    if (Array.isArray(saved) && saved.length) return saved
-  } catch { /* fall through */ }
-  return DEFAULT_ACCOUNTS
 }
 
 /** Today's session status from the 5m bars, in the chart indicator's words. */
@@ -75,44 +68,18 @@ function Orders({ title, sub, orders }) {
   )
 }
 
-function AccountsEditor({ accounts, setAccounts }) {
-  const update = (i, patch) => setAccounts(accounts.map((a, j) => (j === i ? { ...a, ...patch } : a)))
-  return (
-    <details className="desk-accounts">
-      <summary>Edit accounts</summary>
-      {accounts.map((a, i) => (
-        <div key={i} className="desk-acct-row">
-          <input aria-label="Account name" value={a.name} onChange={e => update(i, { name: e.target.value })} />
-          <select aria-label="Market" value={a.market} onChange={e => update(i, { market: e.target.value })}>
-            <option value="NQ">NQ (MNQ)</option>
-            <option value="NAS100">NAS100 (units)</option>
-          </select>
-          <label>$<input aria-label="Risk per trade" type="number" min="0" step="5" value={a.risk}
-            onChange={e => update(i, { risk: Number(e.target.value) })} /></label>
-          <button type="button" onClick={() => setAccounts(accounts.filter((_, j) => j !== i))}>Remove</button>
-        </div>
-      ))}
-      <div className="desk-acct-actions">
-        <button type="button" onClick={() => setAccounts([...accounts, { name: 'New account', market: 'NQ', risk: 455 }])}>Add account</button>
-        <button type="button" onClick={() => setAccounts(DEFAULT_ACCOUNTS)}>Reset</button>
-      </div>
-      <p className="desk-note">Saved in this browser only. The email uses the IV_DESK_ACCOUNTS repo secret (same JSON shape).</p>
-    </details>
-  )
-}
-
 export default function DeskPanel() {
-  const [accounts, setAccountsState] = useState(DEFAULT_ACCOUNTS)
+  const [registry, setRegistry] = useState(null)   // { accounts, rows } from /api/accounts (ledger.csv + accounts.json)
   const [daily, setDaily] = useState(null)      // { closes, vols }, every 15 min
   const [live, setLive] = useState(null)        // { nq1m, nas1m, bars5 }, every minute
   const [error, setError] = useState(null)
   const [updated, setUpdated] = useState(null)
 
-  useEffect(() => { setAccountsState(loadAccounts()) }, [])
-  const setAccounts = (next) => {
-    setAccountsState(next)
-    try { localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(next)) } catch { /* storage off */ }
-  }
+  useEffect(() => {
+    fetch('/api/accounts', { cache: 'no-store' }).then(r => (r.ok ? r.json() : null))
+      .then(j => setRegistry(j && !j.error ? j : { accounts: [], rows: [], error: j?.error || 'accounts route unavailable' }))
+      .catch(e => setRegistry({ accounts: [], rows: [], error: e.message }))
+  }, [])
 
   const loadDaily = useCallback(async () => {
     try {
@@ -139,6 +106,8 @@ export default function DeskPanel() {
 
   const key = targetSession(Math.floor(Date.now() / 1000))
   const gap = live ? measureGap(live.nq1m, live.nas1m, key) : null
+  const sized = registry ? sizingAccounts(registry.accounts) : []
+  const accounts = sized.length ? sized : DEFAULT_ACCOUNTS
   const plan = daily ? deskPlan({ key, closes: daily.closes, vols: daily.vols, accounts, gap }) : null
   const status = plan && !plan.skip && live ? sessionStatus(key, live.bars5, daily.closes, daily.vols) : null
   const w = plan?.walls
@@ -180,6 +149,7 @@ export default function DeskPanel() {
 
           <section className="desk-sizes">
             <h2>Size at {f2(plan.riskPts)} pts risk</h2>
+            {!sized.length && <p className="desk-note">Default accounts: set a desk risk on your accounts below to size them here.</p>}
             <table>
               <thead><tr><th>Account</th><th>Size</th><th>Risks</th><th>Budget</th></tr></thead>
               <tbody>
@@ -206,7 +176,8 @@ export default function DeskPanel() {
       {plan?.warnings.map((x, i) => <p key={i} className="desk-warn">{x}</p>)}
       {live?.errors?.length > 0 && <p className="desk-warn">Live feed: {live.errors.join('; ')}</p>}
 
-      <AccountsEditor accounts={accounts} setAccounts={setAccounts} />
+      {registry?.error && <p className="desk-warn">Accounts: {registry.error}</p>}
+      {registry && !registry.error && <AccountsPanel data={registry} setData={setRegistry} today={etDateKey(Math.floor(Date.now() / 1000))} />}
     </main>
   )
 }
