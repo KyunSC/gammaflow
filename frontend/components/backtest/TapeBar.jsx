@@ -84,8 +84,8 @@ export default function TapeBar() {
             <Sep />
             <span>{dataset.n.toLocaleString()} bars</span>
             <Sep />
-            <span className={dataset.plane === 'research' ? 'text-violet' : 'text-cyan'}>
-              {dataset.plane === 'research' ? (dataset.example ? 'sample data' : 'historical + gex') : 'live prices'}
+            <span className={dataset.simulated ? 'font-semibold text-warn' : dataset.plane === 'research' ? 'text-violet' : 'text-cyan'}>
+              {dataset.simulated ? 'simulated data (demo)' : dataset.plane === 'research' ? (dataset.example ? 'sample data' : 'historical + gex') : 'live prices'}
             </span>
           </span>
         ) : (

@@ -6,12 +6,16 @@ public class OhlcData {
     private Double high;
     private Double low;
     private Double close;
-    private Long volume;
+    /**
+     * A whole number (Long) for everything read from Postgres or Yahoo; crypto volume is in coins
+     * and arrives as a Double. Either way it serialises as a plain JSON number.
+     */
+    private Number volume;
 
     public OhlcData() {
     }
 
-    public OhlcData(String time, Double open, Double high, Double low, Double close, Long volume) {
+    public OhlcData(String time, Double open, Double high, Double low, Double close, Number volume) {
         this.time = time;
         this.open = open;
         this.high = high;
@@ -35,6 +39,6 @@ public class OhlcData {
     public Double getClose() { return close; }
     public void setClose(Double close) { this.close = close; }
 
-    public Long getVolume() { return volume; }
-    public void setVolume(Long volume) { this.volume = volume; }
+    public Number getVolume() { return volume; }
+    public void setVolume(Number volume) { this.volume = volume; }
 }

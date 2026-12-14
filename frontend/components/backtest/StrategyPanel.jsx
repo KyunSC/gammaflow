@@ -177,6 +177,12 @@ function DatasetSection() {
             : 'Recent prices only — Gamma and Model strategies need historical data.'}
       </p>
 
+      {dataset?.simulated && !loading && (
+        <p className="mt-2 mb-0 text-[11px] leading-relaxed font-medium text-warn" role="alert">
+          Simulated data (demo): these {dataset.symbol} bars are generated, not market history. Any result on them is meaningless.
+        </p>
+      )}
+
       {advanced && (
         <div className="mt-2 flex flex-col gap-2">
           <div className="flex min-h-[32px] items-center gap-2">

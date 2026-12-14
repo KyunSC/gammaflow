@@ -1,6 +1,7 @@
 'use client'
 
-import { useRouter } from 'next/navigation'
+import Link from 'next/link'
+import { SIMULATED_SHORT_LABEL, SIMULATED_HINT, isSimulated } from '../lib/simulatedData'
 
 const DISPLAY_NAMES = {
   'ES=F': '/ES',
@@ -13,14 +14,9 @@ const PRICE_PREFIX = {
 }
 
 export default function TickerCard({ ticker }) {
-  const router = useRouter()
   const hasError = ticker.error || ticker.price_error
   const displayName = DISPLAY_NAMES[ticker.symbol] || ticker.symbol.replace(/-USD$/, '')
   const pricePrefix = ticker.symbol in PRICE_PREFIX ? PRICE_PREFIX[ticker.symbol] : '$'
-
-  const handleClick = () => {
-    router.push(`/ticker/${ticker.symbol}`)
-  }
 
   const change =
     ticker.price !== null && ticker.previousClose
@@ -31,7 +27,7 @@ export default function TickerCard({ ticker }) {
   const changeSign = change !== null && change >= 0 ? '+' : ''
 
   return (
-    <div className={`ticker-card ${hasError ? 'error' : ''}`} onClick={handleClick}>
+    <Link href={`/ticker/${ticker.symbol}`} prefetch={false} className={`ticker-card ${hasError ? 'error' : ''}`}>
       <h2 className="symbol">{displayName}</h2>
 
       {ticker.price !== null ? (
@@ -47,12 +43,16 @@ export default function TickerCard({ ticker }) {
       )}
 
       {ticker.volume !== null && ticker.volume > 0 && (
-        <p className="volume">Vol: {ticker.volume.toLocaleString()}</p>
+        <p className="volume">Volume {ticker.volume.toLocaleString()}</p>
+      )}
+
+      {isSimulated(ticker) && (
+        <p className="simulated-badge" title={SIMULATED_HINT}>{SIMULATED_SHORT_LABEL}</p>
       )}
 
       {hasError && (
         <p className="error-msg">{ticker.error || ticker.price_error}</p>
       )}
-    </div>
+    </Link>
   )
 }

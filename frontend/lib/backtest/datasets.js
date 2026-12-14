@@ -120,12 +120,16 @@ export async function loadLiveDataset({ symbol, period, interval, signal }) {
     symbol,
     interval,
     period,
+    // Generated demo bars (public deployment, crypto): a backtest on them says nothing.
+    simulated: json.simulated === true,
   })
   ds.n = rows.length
   validateDataset({ ...ds, bars: ds.n })
   ds.start = ds.time[0] * 1000
   ds.end = ds.time[ds.n - 1] * 1000
-  ds.note = 'Live plane — DB-backed OHLCV. No historical GEX.'
+  ds.note = ds.simulated
+    ? 'Simulated data (demo) — generated bars, not market history. Results are meaningless.'
+    : 'Live plane — DB-backed OHLCV. No historical GEX.'
   return ds
 }
 

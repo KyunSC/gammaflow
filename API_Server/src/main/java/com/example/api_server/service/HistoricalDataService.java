@@ -3,6 +3,9 @@ package com.example.api_server.service;
 import com.example.api_server.dto.HistoricalBar;
 import com.example.api_server.dto.HistoricalDataResponse;
 import com.example.api_server.dto.OhlcData;
+import com.example.api_server.exception.MarketDataException;
+import com.example.api_server.repository.lse.CryptoLseRepository;
+import com.example.api_server.repository.synthetic.SyntheticCryptoRepository;
 import com.example.api_server.repository.supabase.SupabaseHistoricalDataRepository;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
@@ -18,10 +21,12 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -32,6 +37,14 @@ public class HistoricalDataService {
     private static final Logger logger = LoggerFactory.getLogger(HistoricalDataService.class);
 
     private final SupabaseHistoricalDataRepository localRepository;
+    /** Crypto (*-USD) bars come from London Strategic Edge (held in memory there), never from Postgres. */
+    private final CryptoLseRepository cryptoRepository;
+    /**
+     * Simulated crypto bars for a deployment without an LSE key (the public demo). It answers only
+     * while the LSE repository is not enabled, and every response built from it is flagged
+     * {@code simulated}; null means there is none.
+     */
+    private final SyntheticCryptoRepository syntheticCrypto;
 
     /**
      * Proxy reference to self so internal calls go through Spring's AOP and
@@ -42,12 +55,31 @@ public class HistoricalDataService {
     @Lazy
     private HistoricalDataService self;
 
-    public HistoricalDataService(SupabaseHistoricalDataRepository localRepository) {
+    public HistoricalDataService(SupabaseHistoricalDataRepository localRepository,
+                                 CryptoLseRepository cryptoRepository) {
+        this(localRepository, cryptoRepository, null);
+    }
+
+    @Autowired
+    public HistoricalDataService(SupabaseHistoricalDataRepository localRepository,
+                                 CryptoLseRepository cryptoRepository,
+                                 SyntheticCryptoRepository syntheticCrypto) {
         this.localRepository = localRepository;
+        this.cryptoRepository = cryptoRepository;
+        this.syntheticCrypto = syntheticCrypto;
     }
 
     /** Intervals whose last bar is immutable within a session → cache aggressively. */
     private static final Set<String> LONG_CACHE_INTERVALS = Set.of("1d", "1wk");
+
+    /**
+     * Keeps a crypto outage out of the response caches, so the chart recovers on the next request
+     * instead of after the bucket's TTL (up to an hour). Other symbols are not affected. The
+     * dispatcher no longer routes crypto through these caches at all (see getHistoricalData); this
+     * still guards a direct call to one of the cached methods.
+     */
+    static final String CRYPTO_OUTAGE =
+            "#result != null and #result.unavailable and #symbol.toUpperCase().endsWith('-USD')";
 
     /**
      * Dispatcher: routes to a cache bucket based on (interval, period).
@@ -60,8 +92,16 @@ public class HistoricalDataService {
      *       it just amortizes the big full-fetch payloads across cache hits.
      *       /since handles fine-grained polling regardless.</li>
      * </ul>
+     * Crypto (*-USD) skips these buckets: its repository already holds each series in memory and
+     * tops it up every 20 s to 10 min depending on the interval, so a response cache in front would
+     * only add up to 5 min (intraday) or an hour (daily) of staleness without saving an upstream
+     * call. It also skips the retry and breaker shared with the Postgres symbols; a crypto failure
+     * is answered inside loadHistoricalData, never thrown.
      */
     public HistoricalDataResponse getHistoricalData(String symbol, String period, String interval) {
+        if (isCrypto(symbol)) {
+            return loadHistoricalData(symbol, period, interval);
+        }
         if (LONG_CACHE_INTERVALS.contains(interval)) {
             return self.getHistoricalDataLongCached(symbol, period, interval);
         }
@@ -71,21 +111,24 @@ public class HistoricalDataService {
         return self.getHistoricalDataMediumCached(symbol, period, interval);
     }
 
-    @Cacheable(value = "historicalData", key = "#symbol + '-' + #period + '-' + #interval")
+    @Cacheable(value = "historicalData", key = "#symbol + '-' + #period + '-' + #interval",
+            unless = CRYPTO_OUTAGE)
     @Retry(name = "historicalData")
     @CircuitBreaker(name = "historicalData", fallbackMethod = "getHistoricalDataFallback")
     public HistoricalDataResponse getHistoricalDataShortCached(String symbol, String period, String interval) {
         return loadHistoricalData(symbol, period, interval);
     }
 
-    @Cacheable(value = "historicalDataMedium", key = "#symbol + '-' + #period + '-' + #interval")
+    @Cacheable(value = "historicalDataMedium", key = "#symbol + '-' + #period + '-' + #interval",
+            unless = CRYPTO_OUTAGE)
     @Retry(name = "historicalData")
     @CircuitBreaker(name = "historicalData", fallbackMethod = "getHistoricalDataFallback")
     public HistoricalDataResponse getHistoricalDataMediumCached(String symbol, String period, String interval) {
         return loadHistoricalData(symbol, period, interval);
     }
 
-    @Cacheable(value = "historicalDataLong", key = "#symbol + '-' + #period + '-' + #interval")
+    @Cacheable(value = "historicalDataLong", key = "#symbol + '-' + #period + '-' + #interval",
+            unless = CRYPTO_OUTAGE)
     @Retry(name = "historicalData")
     @CircuitBreaker(name = "historicalData", fallbackMethod = "getHistoricalDataFallback")
     public HistoricalDataResponse getHistoricalDataLongCached(String symbol, String period, String interval) {
@@ -93,6 +136,18 @@ public class HistoricalDataService {
     }
 
     private HistoricalDataResponse loadHistoricalData(String symbol, String period, String interval) {
+        if (isCrypto(symbol)) {
+            // Answered here, never thrown: this method runs under the "historicalData" retry and
+            // circuit breaker shared with the Postgres symbols when a cached method is called
+            // directly, and a crypto outage (LSE down, key rejected, rate limit) must not open
+            // that breaker for ES/NQ/SPY/QQQ.
+            try {
+                return loadCryptoData(symbol, period, interval);
+            } catch (RuntimeException e) {
+                logCryptoUnavailable("", symbol, interval, e);
+                return unavailableResponse(symbol, period, interval);
+            }
+        }
         logger.info("Fetching historical data for {} with period={}, interval={} from Supabase", symbol, period, interval);
 
         // Pick the smallest stored interval that still satisfies the request, so we
@@ -102,14 +157,14 @@ public class HistoricalDataService {
         // Bound the DB query by date. Use a generous buffer so weekends/holidays
         // don't leave the period empty; precise trimming happens in filterByPeriod
         // anchored on the most recent bar.
-        LocalDateTime dbCutoff = dbCutoffFor(period);
+        LocalDateTime dbCutoff = dbCutoffFor(period, LocalDateTime.now());
 
         // Hard floor on lookback per stored interval. Protects against
         // period=max (or an unknown period) pulling years of 1m bars in a
         // single response. Also clamps absurdly long periods on small
         // intervals (e.g. period=10y at interval=1m). Numbers chosen for a
         // ~600 KB-per-fetch ceiling after projection.
-        LocalDateTime minCutoff = maxLookbackFor(queryInterval);
+        LocalDateTime minCutoff = maxLookbackFor(queryInterval, LocalDateTime.now());
         if (minCutoff != null && (dbCutoff == null || dbCutoff.isBefore(minCutoff))) {
             if (dbCutoff != null) {
                 logger.info("Clamped lookback for {} {} (requested cutoff {} → {})",
@@ -148,12 +203,35 @@ public class HistoricalDataService {
      * without touching Supabase for OHLC rows. The new MAX is returned in
      * {@link HistoricalDataResponse#getLastFetched()} so the client can echo
      * it on the next poll.
+     *
+     * <p>Dispatcher, like {@link #getHistoricalData}: crypto is answered here, outside the
+     * "historicalData" retry and circuit breaker that guard Postgres. Inside them an open breaker
+     * (Supabase down) would freeze the crypto candle although LSE is fine, and crypto polls, which
+     * never throw, would be counted as successes and keep the breaker from opening for ES/NQ.
      */
-    @Retry(name = "historicalData")
-    @CircuitBreaker(name = "historicalData", fallbackMethod = "getHistoricalSinceFallback")
     public HistoricalDataResponse getHistoricalDataSince(String symbol, String interval,
                                                          long sinceEpochSeconds,
                                                          Long lastFetchedEpoch) {
+        if (isCrypto(symbol)) {
+            // A crypto failure is answered, not thrown. Same answer as the breaker fallback: an
+            // empty delta with no lastFetched, so the client keeps its bars and asks again on its
+            // next poll.
+            try {
+                return loadCryptoSince(symbol, interval, sinceEpochSeconds, lastFetchedEpoch);
+            } catch (RuntimeException e) {
+                logCryptoUnavailable("incremental ", symbol, interval, e);
+                return emptyDeltaResponse(symbol, interval, null);
+            }
+        }
+        return self.getHistoricalDataSincePostgres(symbol, interval, sinceEpochSeconds, lastFetchedEpoch);
+    }
+
+    /** The Postgres half of {@link #getHistoricalDataSince}; called through the proxy. */
+    @Retry(name = "historicalData")
+    @CircuitBreaker(name = "historicalData", fallbackMethod = "getHistoricalSinceFallback")
+    public HistoricalDataResponse getHistoricalDataSincePostgres(String symbol, String interval,
+                                                                 long sinceEpochSeconds,
+                                                                 Long lastFetchedEpoch) {
         String queryInterval = storedIntervalFor(interval);
         LocalDateTime since = Instant.ofEpochSecond(sinceEpochSeconds)
                 .atZone(ZoneId.systemDefault()).toLocalDateTime();
@@ -245,8 +323,7 @@ public class HistoricalDataService {
      * Loose cutoff for the DB query: period plus a buffer for weekends/holidays.
      * Return null to disable DB-level filtering (period=max or unknown).
      */
-    private LocalDateTime dbCutoffFor(String period) {
-        LocalDateTime now = LocalDateTime.now();
+    private LocalDateTime dbCutoffFor(String period, LocalDateTime now) {
         return switch (period) {
             case "1d" -> now.minusDays(8);
             case "5d" -> now.minusDays(12);
@@ -274,8 +351,7 @@ public class HistoricalDataService {
      *   <li>1d stored → no cap (rows are cheap)</li>
      * </ul>
      */
-    private LocalDateTime maxLookbackFor(String storedInterval) {
-        LocalDateTime now = LocalDateTime.now();
+    private LocalDateTime maxLookbackFor(String storedInterval, LocalDateTime now) {
         return switch (storedInterval) {
             case "1m" -> now.minusDays(30);
             case "5m" -> now.minusMonths(6);
@@ -403,9 +479,233 @@ public class HistoricalDataService {
         );
     }
 
+    // ---------------------------------------------------------------- crypto
+
+    private static boolean isCrypto(String symbol) {
+        return symbol != null && symbol.toUpperCase(Locale.ROOT).endsWith("-USD");
+    }
+
+    /**
+     * Full fetch for a crypto pair, from the LSE-backed repository. Same lookback clamps,
+     * aggregation targets and response shape as the Postgres path, but every step works on UTC
+     * epoch seconds: the bars are held that way, and going through LocalDateTime in the JVM's
+     * zone (as the Postgres path does) would shift times and 4h/1wk buckets on a machine that
+     * is not running in UTC.
+     */
+    private HistoricalDataResponse loadCryptoData(String symbol, String period, String interval) {
+        String sym = symbol.toUpperCase(Locale.ROOT);
+        String stored = storedIntervalFor(interval);
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        LocalDateTime cutoff = dbCutoffFor(period, now);
+        LocalDateTime minCutoff = maxLookbackFor(stored, now);
+        if (minCutoff != null && (cutoff == null || cutoff.isBefore(minCutoff))) {
+            cutoff = minCutoff;
+        }
+        Long from = cutoff == null ? null : cutoff.toEpochSecond(ZoneOffset.UTC);
+
+        boolean simulated = isSimulated(sym);
+        List<CryptoLseRepository.Bar> bars = simulated
+                ? syntheticCrypto.read(sym, stored, from).bars()
+                : cryptoRepository.findBars(sym, stored, from);
+        if (simulated) {
+            logger.debug("Generated {} simulated {} crypto bars for {} (requested interval={}, period={})",
+                    bars.size(), stored, sym, interval, period);
+        } else {
+            logger.info("Found {} {} crypto bars for {} (requested interval={}, period={})",
+                    bars.size(), stored, sym, interval, period);
+        }
+
+        // Simulated only (the real path is left as it was): the lookback edge is not on a 15m/30m/
+        // 4h/1wk bucket, so the first bucket would be built from part of its bars and change as
+        // the edge slides. Start on a whole bucket instead.
+        if (simulated) bars = dropPartialLeadingBucket(bars, interval);
+        bars = aggregateCrypto(bars, stored, interval);
+        bars = filterCryptoByPeriod(bars, period);
+        return flag(buildCryptoResponse(sym, period, interval, bars), simulated);
+    }
+
+    /**
+     * Incremental fetch for a crypto pair. The repository's series version plays the role of
+     * MAX(fetched_at): it changes exactly when the held bars change (a new bar, or the developing
+     * one updated), so a client that echoes the current one back already has everything. Compared
+     * for equality, not order: after a restart the version starts again from the wall clock, and a
+     * client holding any other value should simply get a delta.
+     */
+    private HistoricalDataResponse loadCryptoSince(String symbol, String interval,
+                                                   long sinceEpochSeconds, Long lastFetchedEpoch) {
+        String sym = symbol.toUpperCase(Locale.ROOT);
+        String stored = storedIntervalFor(interval);
+
+        // Start on the requested interval's bucket so the first (possibly developing) bar comes
+        // back whole, and never reach further back than a full fetch would.
+        long since = sinceEpochSeconds;
+        long bucket = cryptoBucketSeconds(interval);
+        if (bucket > 0) since = Math.floorDiv(since, bucket) * bucket;
+        LocalDateTime minCutoff = maxLookbackFor(stored, LocalDateTime.now(ZoneOffset.UTC));
+        if (minCutoff != null) since = Math.max(since, minCutoff.toEpochSecond(ZoneOffset.UTC));
+
+        // Bars and version come from one read, so the version always describes these bars.
+        // Simulated bars: the version is the clock's second, which is also how finely the developing
+        // close is read, so it changes whenever the bar would.
+        boolean simulated = isSimulated(sym);
+        CryptoLseRepository.Series series = simulated
+                ? syntheticCrypto.read(sym, stored, since)
+                : cryptoRepository.read(sym, stored, since);
+        Long version = series.version();
+        if (version == null) {
+            return flag(emptyDeltaResponse(symbol, interval, null), simulated);
+        }
+        if (version.equals(lastFetchedEpoch)) {
+            return flag(emptyDeltaResponse(symbol, interval, version), simulated);
+        }
+
+        List<CryptoLseRepository.Bar> bars = aggregateCrypto(series.bars(), stored, interval);
+        HistoricalDataResponse response = buildCryptoResponse(sym, "since", interval, bars);
+        response.setLastFetched(version);
+        return flag(response, simulated);
+    }
+
+    /**
+     * True when this pair is answered from the simulated source: no LSE key here, the fallback is
+     * on, and the pair is on the allowlist. With a key it is never true, an LSE outage included.
+     */
+    private boolean isSimulated(String upperSymbol) {
+        return syntheticCrypto != null && !cryptoRepository.isEnabled() && syntheticCrypto.serves(upperSymbol);
+    }
+
+    private static HistoricalDataResponse flag(HistoricalDataResponse response, boolean simulated) {
+        if (simulated) response.setSimulated(true);
+        return response;
+    }
+
+    /** Width of an aggregated intraday bucket in seconds, 0 when the interval is served as stored. */
+    private static long cryptoBucketSeconds(String interval) {
+        return switch (interval) {
+            case "15m" -> 900;
+            case "30m" -> 1800;
+            case "4h" -> 14_400;
+            default -> 0;
+        };
+    }
+
+    /** Drops stored bars before the first one that starts a bucket of the requested interval. */
+    public static List<CryptoLseRepository.Bar> dropPartialLeadingBucket(List<CryptoLseRepository.Bar> bars,
+                                                                  String requested) {
+        long width = cryptoBucketSeconds(requested);
+        boolean weekly = "1wk".equals(requested);
+        if (width == 0 && !weekly) return bars;
+        int i = 0;
+        while (i < bars.size()) {
+            long t = bars.get(i).t();
+            boolean boundary = weekly
+                    ? Instant.ofEpochSecond(t).atZone(ZoneOffset.UTC).getDayOfWeek() == DayOfWeek.MONDAY
+                    : Math.floorMod(t, width) == 0;
+            if (boundary) break;
+            i++;
+        }
+        return i == 0 ? bars : bars.subList(i, bars.size());
+    }
+
+    /** 15m/30m from 5m, 4h from 1h (buckets on the UTC clock), 1wk from 1d (weeks start Monday UTC). */
+    private List<CryptoLseRepository.Bar> aggregateCrypto(List<CryptoLseRepository.Bar> bars,
+                                                              String stored, String requested) {
+        if (stored.equals(requested) || bars.isEmpty()) return bars;
+        long width = cryptoBucketSeconds(requested);
+        boolean weekly = "1wk".equals(requested);
+        if (width == 0 && !weekly) return bars;
+
+        LinkedHashMap<Long, List<CryptoLseRepository.Bar>> grouped = new LinkedHashMap<>();
+        for (CryptoLseRepository.Bar bar : bars) {
+            long key = weekly
+                    ? Instant.ofEpochSecond(bar.t()).atZone(ZoneOffset.UTC).toLocalDate()
+                            .with(DayOfWeek.MONDAY).atStartOfDay(ZoneOffset.UTC).toEpochSecond()
+                    : Math.floorDiv(bar.t(), width) * width;
+            grouped.computeIfAbsent(key, k -> new ArrayList<>()).add(bar);
+        }
+        List<CryptoLseRepository.Bar> result = new ArrayList<>(grouped.size());
+        for (Map.Entry<Long, List<CryptoLseRepository.Bar>> entry : grouped.entrySet()) {
+            List<CryptoLseRepository.Bar> group = entry.getValue();
+            double high = group.stream().mapToDouble(CryptoLseRepository.Bar::high).max().orElse(0);
+            double low = group.stream().mapToDouble(CryptoLseRepository.Bar::low).min().orElse(0);
+            double volume = roundCoins(group.stream().mapToDouble(CryptoLseRepository.Bar::volume).sum());
+            result.add(new CryptoLseRepository.Bar(entry.getKey(), group.get(0).open(), high, low,
+                    group.get(group.size() - 1).close(), volume));
+        }
+        return result;
+    }
+
+    /** Coin volumes are fractional; 8 decimals (one satoshi) keeps float noise out of the summed JSON. */
+    private static double roundCoins(double volume) {
+        return Math.rint(volume * 1e8) / 1e8;
+    }
+
+    /** Same rule as {@link #filterByPeriod}: the period is counted back from the most recent bar. */
+    private List<CryptoLseRepository.Bar> filterCryptoByPeriod(List<CryptoLseRepository.Bar> bars,
+                                                                   String period) {
+        if (period.equals("max") || bars.isEmpty()) return bars;
+        LocalDateTime anchor = LocalDateTime.ofEpochSecond(bars.get(bars.size() - 1).t(), 0, ZoneOffset.UTC);
+        LocalDateTime cutoff = periodToCutoff(period, anchor);
+        if (cutoff == null) return bars;
+        long cutoffEpoch = cutoff.toEpochSecond(ZoneOffset.UTC);
+        return bars.stream().filter(b -> b.t() >= cutoffEpoch).collect(Collectors.toList());
+    }
+
+    /** Intraday time = the bar's UTC epoch second; daily/weekly = its UTC date. */
+    private HistoricalDataResponse buildCryptoResponse(String symbol, String period, String interval,
+                                                       List<CryptoLseRepository.Bar> bars) {
+        boolean intraday = INTRADAY_INTERVALS.contains(interval);
+        List<OhlcData> data = bars.stream()
+                .map(b -> new OhlcData(
+                        intraday
+                                ? String.valueOf(b.t())
+                                : Instant.ofEpochSecond(b.t()).atZone(ZoneOffset.UTC).toLocalDate().toString(),
+                        b.open(), b.high(), b.low(), b.close(), b.volume()))
+                .collect(Collectors.toList());
+        return new HistoricalDataResponse(
+                symbol.toUpperCase(Locale.ROOT),
+                period,
+                interval,
+                LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")),
+                data
+        );
+    }
+
+    /**
+     * What may be logged about a crypto failure. The repository's own exception carries a fixed
+     * message; anything else is named by type only, so nothing from the HTTP layer reaches a log.
+     */
+    private static String describe(RuntimeException e) {
+        return e instanceof MarketDataException
+                ? e.getMessage() : e.getClass().getSimpleName();
+    }
+
+    /** One WARN a minute at most; a chart with no bars asks again every few seconds per tab. */
+    private static final long CRYPTO_WARN_EVERY_MILLIS = 60_000;
+    private final java.util.concurrent.atomic.AtomicLong lastCryptoWarnMillis =
+            new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
+
+    /**
+     * The repository reports the cause (rejected key, rate limit, ...) once and then refuses every
+     * read until its pause is over, so repeating a WARN here per request would bury that line.
+     */
+    private void logCryptoUnavailable(String kind, String symbol, String interval, RuntimeException e) {
+        long now = System.currentTimeMillis();
+        long last = lastCryptoWarnMillis.get();
+        if ((last == Long.MIN_VALUE || now - last >= CRYPTO_WARN_EVERY_MILLIS)
+                && lastCryptoWarnMillis.compareAndSet(last, now)) {
+            logger.warn("Crypto bars unavailable for {}{} {}: {} (further failures in the next minute are logged at debug)",
+                    kind, symbol, interval, describe(e));
+        } else {
+            logger.debug("Crypto bars unavailable for {}{} {}: {}", kind, symbol, interval, describe(e));
+        }
+    }
+
     public HistoricalDataResponse getHistoricalDataFallback(String symbol, String period, String interval, Exception ex) {
         logger.warn("Circuit breaker fallback for historical data {}. Reason: {}", symbol, ex.getMessage());
+        return unavailableResponse(symbol, period, interval);
+    }
 
+    private HistoricalDataResponse unavailableResponse(String symbol, String period, String interval) {
         // Preserve the chart's empty fallback while distinguishing outages for research consumers.
         HistoricalDataResponse response = new HistoricalDataResponse(
                 symbol.toUpperCase(),

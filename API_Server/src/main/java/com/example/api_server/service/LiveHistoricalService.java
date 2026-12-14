@@ -152,7 +152,7 @@ public class LiveHistoricalService {
                         Math.max(prev.getHigh(), high),
                         Math.min(prev.getLow(), low),
                         close,
-                        prev.getVolume() + vol));
+                        prev.getVolume().longValue() + vol));
             } else {
                 bars.add(new OhlcData(alignedTime, open, high, low, close, vol));
             }

@@ -3,6 +3,7 @@ package com.example.api_server.service;
 import com.example.api_server.dto.MarketDataResponse;
 import com.example.api_server.dto.TickerData;
 import com.example.api_server.entity.MarketDataEntity;
+import com.example.api_server.repository.synthetic.SyntheticCryptoRepository;
 import com.example.api_server.repository.supabase.SupabaseMarketDataRepository;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
@@ -23,11 +24,32 @@ public class MarketDataService {
     private static final Logger logger = LoggerFactory.getLogger(MarketDataService.class);
     private final SupabaseMarketDataRepository localRepository;
     private final LiveMarketDataService liveMarketDataService;
+    /** Simulated crypto for the public demo; see {@link #simulatedQuote}. */
+    private final SyntheticCryptoRepository syntheticCrypto;
 
     public MarketDataService(SupabaseMarketDataRepository localRepository,
-                             LiveMarketDataService liveMarketDataService) {
+                             LiveMarketDataService liveMarketDataService,
+                             SyntheticCryptoRepository syntheticCrypto) {
         this.localRepository = localRepository;
         this.liveMarketDataService = liveMarketDataService;
+        this.syntheticCrypto = syntheticCrypto;
+    }
+
+    /**
+     * The quote for a crypto pair whose chart is simulated here (no LSE key, fallback on): last
+     * price and 00:00 UTC price of the same simulated path, flagged {@code simulated}, so the
+     * dashboard card and the live tick agree with the chart instead of showing a real Yahoo price
+     * at an unrelated level. Null for every other symbol and whenever LSE is enabled.
+     */
+    public TickerData simulatedQuote(String symbol) {
+        SyntheticCryptoRepository.Quote quote = syntheticCrypto == null ? null : syntheticCrypto.quote(symbol);
+        if (quote == null) return null;
+        TickerData ticker = new TickerData();
+        ticker.setSymbol(symbol.toUpperCase());
+        ticker.setPrice(quote.price());
+        ticker.setPreviousClose(quote.previousClose());
+        ticker.setSimulated(true);
+        return ticker;
     }
 
     @Cacheable(value = "marketData", key = "#tickers.toString()")
@@ -42,6 +64,11 @@ public class MarketDataService {
         List<TickerData> tickerDataList = new ArrayList<>();
 
         for (String symbol : tickers) {
+            TickerData simulated = simulatedQuote(symbol);
+            if (simulated != null) {
+                tickerDataList.add(simulated);
+                continue;
+            }
             TickerData tickerData = new TickerData();
             tickerData.setSymbol(symbol.toUpperCase());
 

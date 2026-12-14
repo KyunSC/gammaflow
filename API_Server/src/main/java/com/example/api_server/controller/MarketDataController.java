@@ -41,6 +41,14 @@ public class MarketDataController {
     @GetMapping("/live")
     @RateLimiter(name = "marketDataApi")
     public MarketDataResponse getLiveMarketData(@RequestParam String symbol) {
+        // Simulated crypto (public demo): the tick comes from the same simulated path as the chart.
+        com.example.api_server.dto.TickerData simulated = marketDataService.simulatedQuote(symbol);
+        if (simulated != null) {
+            MarketDataResponse response = new MarketDataResponse();
+            response.setTimestamp(String.valueOf(java.time.Instant.now().getEpochSecond()));
+            response.setTickers(List.of(simulated));
+            return response;
+        }
         return liveMarketDataService.getLivePrice(symbol);
     }
 }
