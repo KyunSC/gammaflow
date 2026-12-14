@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createChart, createSeriesMarkers, CandlestickSeries, LineSeries, HistogramSeries, BarSeries, AreaSeries } from 'lightweight-charts'
-import { DEFAULT_CHART_COLORS } from './chartDefaults'
+import { DEFAULT_CHART_COLORS, CHART_CHROME, chartFontFamily } from './chartDefaults'
 import { computeIndicator, TREND_COLORS, resolveIndicator } from './indicators'
 import { computeVolumeProfile, computeValueArea, profileNodes } from '../lib/volumeProfile'
 import { TICK_SOURCE, useTickVolume } from '../lib/tickProfile'
@@ -520,20 +520,23 @@ export default function CandlestickChart({
     const chart = createChart(chartContainerRef.current, {
       layout: {
         background: { color: bgColor },
-        textColor: '#eee',
+        textColor: CHART_CHROME.text,
+        fontFamily: chartFontFamily(),
       },
       grid: {
-        vertLines: { color: '#2a2a4e' },
-        horzLines: { color: '#2a2a4e' },
+        vertLines: { color: CHART_CHROME.grid },
+        horzLines: { color: CHART_CHROME.grid },
       },
       crosshair: {
         mode: 0,
+        vertLine: { color: CHART_CHROME.crosshair, labelBackgroundColor: CHART_CHROME.labelBg },
+        horzLine: { color: CHART_CHROME.crosshair, labelBackgroundColor: CHART_CHROME.labelBg },
       },
       rightPriceScale: {
-        borderColor: '#2a2a4e',
+        borderColor: CHART_CHROME.border,
       },
       timeScale: {
-        borderColor: '#2a2a4e',
+        borderColor: CHART_CHROME.border,
         timeVisible: true,
         secondsVisible: false,
       },
@@ -1070,7 +1073,7 @@ export default function CandlestickChart({
       ctx.beginPath()
       ctx.rect(chartLeft, chartTop, chartRight - chartLeft, chartBottom - chartTop)
       ctx.clip()
-      ctx.font = '10px sans-serif'
+      ctx.font = `10px ${chartFontFamily()}`
 
       // Each session's nodes span its own bars; the latest session's carry on
       // to the right edge, since price tends to come back to them.
@@ -1161,13 +1164,13 @@ export default function CandlestickChart({
       hovered = hover?.b ?? null
       if (hover) {
         const text = `Δ ${formatDelta(hover.b.delta)}  ·  vol ${hover.b.volume.toLocaleString()}  @ ${hover.b.price.toFixed(2)}${TICK_SOURCE === 'real' ? '' : '  ·  simulated'}`
-        ctx.font = '11px sans-serif'
+        ctx.font = `11px ${chartFontFamily()}`
         const w = ctx.measureText(text).width + 12
         const bx = Math.min(hover.x + hover.r + 6, chartRight - w)
         const by = Math.max(chartTop, hover.y - 10)
-        ctx.fillStyle = 'rgba(20,20,40,0.92)'
+        ctx.fillStyle = CHART_CHROME.tooltipBg
         ctx.fillRect(bx, by, w, 20)
-        ctx.fillStyle = '#eee'
+        ctx.fillStyle = CHART_CHROME.ink
         ctx.fillText(text, bx + 6, by + 14)
       }
       ctx.restore()
@@ -1397,7 +1400,7 @@ export default function CandlestickChart({
           ctx.stroke()
           // Label
           ctx.fillStyle = d.preview ? 'rgba(79, 195, 247, 0.6)' : drawColor
-          ctx.font = '11px sans-serif'
+          ctx.font = `11px ${chartFontFamily()}`
           ctx.fillText(d.start.price.toFixed(2), 4, y - 4)
         } else if (d.type === 'trendline' || d.type === 'ray') {
           const p1 = toPixel(d.start.time, d.start.price)
@@ -1899,7 +1902,7 @@ export default function CandlestickChart({
   }
 
   return (
-    <div ref={chartContainerRef} className="chart-container" style={{ position: 'relative' }}>
+    <div ref={chartContainerRef} className="chart-container" style={{ position: 'relative', background: bgColor }}>
       {activeIndicators.includes('sr-zones') && (
         <canvas
           ref={srCanvasRef}
@@ -2038,12 +2041,12 @@ export default function CandlestickChart({
             ))}
           </div>
           <div className="drawing-edit-header" style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', fontSize: '0.85rem', color: '#ccc' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', fontSize: '0.85rem', color: 'var(--md-ink)' }}>
               <input
                 type="checkbox"
                 checked={vaEnabled}
                 onChange={(e) => setVaEnabled(e.target.checked)}
-                style={{ accentColor: '#4A90A4' }}
+                style={{ accentColor: 'var(--md-accent)' }}
               />
               Value Area
             </label>
@@ -2057,10 +2060,10 @@ export default function CandlestickChart({
               onChange={(e) => setVaPct(Number(e.target.value))}
               style={{ width: 60, opacity: vaEnabled ? 1 : 0.4 }}
             />
-            <span style={{ fontSize: '0.8rem', color: '#aaa', minWidth: 30 }}>{Math.round(vaPct * 100)}%</span>
+            <span style={{ fontSize: '0.8rem', color: 'var(--md-muted)', minWidth: 30 }}>{Math.round(vaPct * 100)}%</span>
           </div>
           <div className="drawing-edit-header" style={{ marginTop: 8 }}>
-            <span style={{ fontSize: '0.8rem', color: '#aaa' }}>
+            <span style={{ fontSize: '0.8rem', color: 'var(--md-muted)' }}>
               {vpData?.exactShare > 0
                 ? TICK_SOURCE === 'real'
                   ? `Source: ${Math.round(vpData.exactShare * 100)}% tick prints, rest est. from bars`
@@ -2069,7 +2072,7 @@ export default function CandlestickChart({
             </span>
           </div>
           <div className="drawing-edit-header" style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontSize: '0.85rem', color: '#ccc' }}>Ticks/Row</span>
+            <span style={{ fontSize: '0.85rem', color: 'var(--md-ink)' }}>Ticks/Row</span>
             <input
               type="range"
               min="1"
@@ -2079,10 +2082,10 @@ export default function CandlestickChart({
               onChange={(e) => setVpTicksPerRow(Number(e.target.value))}
               style={{ width: 60 }}
             />
-            <span style={{ fontSize: '0.8rem', color: '#aaa', minWidth: 20 }}>{vpTicksPerRow}</span>
+            <span style={{ fontSize: '0.8rem', color: 'var(--md-muted)', minWidth: 20 }}>{vpTicksPerRow}</span>
           </div>
           <div className="drawing-edit-header" style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontSize: '0.85rem', color: '#ccc' }}>Side</span>
+            <span style={{ fontSize: '0.85rem', color: 'var(--md-ink)' }}>Side</span>
             <button
               onClick={() => {
                 const next = vpSide === 'right' ? 'left' : 'right'
@@ -2090,11 +2093,12 @@ export default function CandlestickChart({
                 localStorage.setItem('vpSide', next)
               }}
               style={{
-                background: '#2a2a4e',
-                border: '1px solid #4a4a6e',
-                borderRadius: 4,
-                color: '#ccc',
-                padding: '2px 10px',
+                background: 'var(--md-fill)',
+                border: 'none',
+                borderRadius: 8,
+                color: 'var(--md-ink)',
+                fontWeight: 600,
+                padding: '4px 10px',
                 cursor: 'pointer',
                 fontSize: '0.8rem',
               }}

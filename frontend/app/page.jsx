@@ -45,10 +45,10 @@ const writeMarketCache = (key, payload) => {
 function SkeletonCard() {
   return (
     <div className="skeleton-card-shell">
-      <div className="skeleton" style={{ width: '55%', height: '1.4rem' }} />
-      <div className="skeleton" style={{ width: '75%', height: '2rem' }} />
-      <div className="skeleton" style={{ width: '65%', height: '1rem' }} />
-      <div className="skeleton" style={{ width: '50%', height: '0.9rem' }} />
+      <div className="skeleton" style={{ width: '35%', height: '17px' }} />
+      <div className="skeleton" style={{ width: '70%', height: '30px' }} />
+      <div className="skeleton" style={{ width: '55%', height: '17px' }} />
+      <div className="skeleton" style={{ width: '60%', height: '16px', marginTop: '2px' }} />
     </div>
   )
 }
@@ -145,22 +145,22 @@ export default function Home() {
   return (
     <div className="app">
       <header className="header">
-        <h1>Market Data Dashboard</h1>
-        <p className="header-links">
-          <Link href="/backtest" className="backtest-link">Strategy backtester →</Link>
-        </p>
-        {warmingUp && <p className="warming-up">Warming up server...</p>}
-        {lastUpdated && !warmingUp && (
-          <p className="last-updated">
-            Last updated: {lastUpdated.toLocaleTimeString()}
-          </p>
-        )}
+        <h1>Market data</h1>
+        <div className="header-meta">
+          {warmingUp && <p className="warming-up" role="status">Warming up server…</p>}
+          {lastUpdated && !warmingUp && (
+            <p className="last-updated">
+              Updated {lastUpdated.toLocaleTimeString()}
+            </p>
+          )}
+          <Link href="/backtest" className="backtest-link">Backtester</Link>
+        </div>
       </header>
 
       {showSkeleton && (
         <>
           <section className="dashboard-section">
-            <h2 className="dashboard-section-title">Stocks & Equities</h2>
+            <h2 className="dashboard-section-title">Stocks and equities</h2>
             <div className="dashboard">
               {EQUITIES_TICKERS.map(t => <SkeletonCard key={t} />)}
             </div>
@@ -184,7 +184,7 @@ export default function Home() {
         <Dashboard
           groups={[
             {
-              title: 'Stocks & Equities',
+              title: 'Stocks and equities',
               tickers: data.tickers.filter(t => !CRYPTO_SET.has(t.symbol)),
             },
             {
