@@ -1340,3 +1340,49 @@ body {
 }
 .ticker-card .simulated-badge { margin-top: 12px; }
 .ticker-header .simulated-badge { margin-right: 8px; }
+
+/* Local IV-wall desk (/desk, components/DeskPanel.jsx) */
+.desk { max-width: 1100px; margin: 0 auto; padding: 24px 16px 48px; display: grid; gap: 16px; }
+.desk h1 { font-size: 28px; font-weight: 800; line-height: 1.1; }
+.desk h2 { font-size: 15px; font-weight: 700; }
+.desk p, .desk small { color: var(--md-muted); }
+.desk button, .desk input, .desk select { font: inherit; color: var(--md-ink); background: var(--md-fill); border: 1px solid var(--md-border); border-radius: var(--md-radius-btn); min-height: 40px; padding: 0 12px; }
+.desk button { cursor: pointer; font-weight: 600; }
+.desk button:hover { background: var(--md-fill-hover); }
+.desk :is(button, input, select):focus-visible { outline: 2px solid var(--md-accent); outline-offset: 2px; }
+.desk-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.desk-head-right { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.desk-chip { font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 999px; background: var(--md-fill); color: var(--md-cyan); }
+.desk-chip.live { color: var(--md-accent); }
+.desk-chip.warn { color: var(--md-warn); }
+.desk-chip.done { color: var(--md-muted); }
+.desk-walls { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.desk-walls > div { background: var(--md-panel); border-radius: var(--md-radius-tile); padding: 14px 16px; display: grid; gap: 4px; }
+.desk-walls span { font-size: 12px; font-weight: 500; color: var(--md-muted); }
+.desk-walls b { font-size: 24px; font-weight: 800; line-height: 1.1; }
+.desk-walls small { font-size: 12px; }
+.desk-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 12px; }
+.desk-card { background: var(--md-panel); border-radius: var(--md-radius); padding: 16px; display: grid; gap: 10px; align-content: start; }
+.desk-card-head { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
+.desk-card-head p { font-size: 13px; }
+.desk-order { display: grid; grid-template-columns: 84px minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1.3fr); align-items: baseline; gap: 10px; padding: 10px 12px; background: var(--md-panel-2); border-radius: var(--md-radius-tile); font-size: 14px; }
+.desk-order b { font-size: 20px; font-weight: 800; }
+.desk-order em { font-style: normal; color: var(--md-muted); font-size: 13px; }
+.desk-side { font-size: 13px; font-weight: 700; }
+.desk-side.pos { color: var(--md-pos); }
+.desk-side.neg { color: var(--md-neg); }
+@media (max-width: 520px) { .desk-order { grid-template-columns: 84px minmax(0, 1fr); } }
+.desk-sizes { background: var(--md-panel); border-radius: var(--md-radius); padding: 16px; display: grid; gap: 10px; }
+.desk-sizes table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.desk-sizes th { text-align: left; font-size: 12px; font-weight: 600; color: var(--md-muted); padding: 6px 8px; border-bottom: 1px solid var(--md-hair); }
+.desk-sizes td { padding: 8px; border-bottom: 1px solid var(--md-hair); }
+.desk-sizes tr.skip td { color: var(--md-warn); }
+.desk-note { font-size: 13px; line-height: 1.5; }
+.desk-warn { font-size: 14px; color: var(--md-warn); background: var(--md-panel); border-radius: var(--md-radius-tile); padding: 10px 14px; }
+.desk-accounts { background: var(--md-panel); border-radius: var(--md-radius); padding: 14px 16px; display: grid; gap: 10px; }
+.desk-accounts summary { cursor: pointer; font-weight: 600; }
+.desk-acct-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-top: 8px; }
+.desk-acct-row label { display: flex; align-items: center; gap: 4px; color: var(--md-muted); }
+.desk-acct-row input[type=number] { width: 100%; }
+.desk-acct-actions { display: flex; gap: 8px; margin-top: 8px; }
+@media (max-width: 600px) { .desk-acct-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }

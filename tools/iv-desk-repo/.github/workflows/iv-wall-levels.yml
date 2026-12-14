@@ -1,0 +1,76 @@
+name: IV-wall levels
+
+# Posts the session's IV-wall break orders (NQ for Lucid, NAS100 for MFP, sized per account) as an issue in THIS
+# private repo: the ~08:20 ET run opens "IV wall <date>", the ~09:25 ET run comments on it with the gap
+# re-measured, and yesterday's issue is closed. Turn on GitHub mobile notifications to get them as pushes.
+#
+# The code comes from the public KyunSC/gammaflow repo (frontend/scripts/iv-wall-desk.mjs); the levels, the logs and
+# accounts.json stay here, private. Template kept in gammaflow under tools/iv-desk-repo.
+on:
+  schedule:
+    # A static cron can't follow daylight saving, so each run has an EDT and an EST slot; the script drops the one
+    # an hour off and posts nothing.
+    - cron: '20 12,13 * * 1-5'   # ~08:20 ET: pre-market levels (NAS100 shifted by the current gap)
+    - cron: '25 13,14 * * 1-5'   # ~09:25 ET: final levels, gap re-measured just before the open
+  workflow_dispatch: {}          # manual run: always posts
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: iv-wall-levels
+  cancel-in-progress: false
+
+jobs:
+  levels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4          # this repo (accounts.json)
+
+      - uses: actions/checkout@v4          # the public code
+        with:
+          repository: KyunSC/gammaflow
+          ref: main
+          path: gammaflow
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: gammaflow/frontend/package-lock.json
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: gammaflow/frontend
+
+      - name: Build the plan
+        working-directory: gammaflow/frontend
+        env:
+          TRIGGER_SCHEDULE: ${{ github.event.schedule }}
+          OUT_DIR: ${{ github.workspace }}/desk-out
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/accounts.json" ]; then export IV_DESK_ACCOUNTS="$(cat "$GITHUB_WORKSPACE/accounts.json")"; fi
+          node scripts/iv-wall-desk.mjs
+
+      - name: Post the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ ! -f desk-out/body.md ]; then echo "nothing to post"; exit 0; fi
+          key=$(cat desk-out/key.txt); tag=$(cat desk-out/tag.txt); title="IV wall $key"
+          gh label create iv-wall --color 5c8df6 --description "Daily IV-wall levels" --force >/dev/null
+          num=$(gh issue list --label iv-wall --state open --json number,title \
+                  --jq ".[] | select(.title | startswith(\"$title\")) | .number" | head -1)
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body-file desk-out/body.md >/dev/null
+            gh issue edit "$num" --title "$title: $tag" >/dev/null
+          else
+            for old in $(gh issue list --label iv-wall --state open --json number --jq '.[].number'); do
+              gh issue close "$old" >/dev/null
+            done
+            gh issue create --title "$title: $tag" --label iv-wall --body-file desk-out/body.md >/dev/null
+          fi
+          echo "posted $title ($tag)"
