@@ -83,6 +83,16 @@ JOBS = {
     # inputs and their discovery / holdout splits unchanged.
     "eq-ohlcv-1m-early": Job("ohlcv-1m", "raw_symbol", "raw", products=("QQQ",), whole_window_only=True,
                              dataset="XNAS.ITCH"),
+    # CME ES 1m bars 2012-2021 as the one-look confirmation set of vp_claims_study.py. Volume-rolled front contract;
+    # its own folder, read by no other script.
+    "es-ohlcv-1m-early": Job("ohlcv-1m", "continuous", "continuous", products=("ES",), whole_window_only=True),
+    # CME NQ 1m bars 2012-2021 as the one-look confirmation set of trader_playbooks_study.py. Volume-rolled front
+    # contract; its own folder, read by no other script.
+    "nq-ohlcv-1m-early": Job("ohlcv-1m", "continuous", "continuous", products=("NQ",), whole_window_only=True),
+    # choch_futures_study.py (PR #16) also reads both folders, once, all hours: Sunny chose to spend the window on it.
+    # first_last_30_study.py explores on both early folders (seen data) and reads this ES job once for its one look,
+    # 2022-01-01 -> 2026-08-15. NQ 2022+ (nq-ohlcv-1m, PR #19) is that study's one-look window, so it is ES only here.
+    "es-ohlcv-1m": Job("ohlcv-1m", "continuous", "continuous", products=("ES",), whole_window_only=True),
 }
 
 
