@@ -6,6 +6,7 @@ import os
 import sys
 import math
 import logging
+import urllib.request
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 import pytz
@@ -14,6 +15,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from shared.sanitize import sanitize_bar
 
 TICKER_TIMEOUT_SECONDS = 10
+
+# The daily refresh re-reads this much history, not just the last few days, so
+# a stretch of missed 16:25-16:40 ET runs fills itself on the next good one.
+DAILY_REFRESH_PERIOD = '3mo'
+
+WARM_TIMEOUT_SECONDS = 5
+BACKFILL_TIMEOUT_SECONDS = 120
 
 def is_valid_number(value):
     """Check if value is a valid, usable number."""
@@ -107,6 +115,99 @@ def should_fetch_intraday():
     if now_et.hour > 16 or (now_et.hour == 16 and now_et.minute > 15):
         return False
     return True
+
+def warm_backend():
+    """Ping the Spring backend's health URL so it stays awake in market hours.
+
+    The backend ingests its own tickers on a scheduler that only runs while
+    the free-tier instance is up, and the instance sleeps after 15 minutes
+    without a request. This function already runs every 5 minutes in exactly
+    the hours the backend has to be awake, so it does the pinging. A cold
+    instance takes longer than the timeout to answer; the request still
+    starts the boot. No-op unless WARM_BACKEND_URL is set.
+    """
+    url = os.environ.get('WARM_BACKEND_URL', '').strip()
+    if not url:
+        return
+    if not url.lower().startswith('https://'):
+        logging.warning('WARM_BACKEND_URL is not an https URL; not pinging.')
+        return
+    try:
+        request = urllib.request.Request(url, headers={'User-Agent': 'market-data-ingestion-warm/1.0'})
+        with urllib.request.urlopen(request, timeout=WARM_TIMEOUT_SECONDS) as response:
+            logging.info(f'Backend warm ping: HTTP {response.status}')
+    except Exception as e:
+        logging.info(f'Backend warm ping got no answer within {WARM_TIMEOUT_SECONDS}s ({e}); it may be cold-booting.')
+
+def parse_manual_backfill(raw):
+    """Parse MANUAL_BACKFILL: '<tickers>|<interval>:<period>,...'.
+
+    Example: 'SPY,NQ=F|1d:3mo,5m:60d'. Returns (tickers, [(interval, period)])
+    or None when unset or malformed.
+    """
+    if not raw or not raw.strip():
+        return None
+    parts = raw.split('|')
+    if len(parts) != 2:
+        return None
+    tickers = [t.strip().upper() for t in parts[0].split(',') if t.strip()]
+    pairs = []
+    for item in parts[1].split(','):
+        if not item.strip():
+            continue
+        bits = [b.strip() for b in item.split(':')]
+        if len(bits) != 2 or not bits[0] or not bits[1]:
+            return None
+        pairs.append((bits[0], bits[1]))
+    if not tickers or not pairs:
+        return None
+    return tickers, pairs
+
+def split_by_day(data):
+    """Split bars into one list per calendar day of the bar's own timezone.
+
+    The sanitizer's rolling window must not run across a session gap: the
+    regular run only ever sees one day per fetch, and a multi-day backfill
+    has to look the same to it.
+    """
+    days = {}
+    for row in data:
+        when = row['date']
+        key = when.date() if isinstance(when, datetime) else when
+        days.setdefault(key, []).append(row)
+    return [days[key] for key in sorted(days)]
+
+def run_manual_backfill(tickers, pairs):
+    """One-off refill of stored bars, through the same fetch and upsert path."""
+    logging.warning(f'MANUAL_BACKFILL is set: refilling {pairs} for {tickers}. Remove the setting when done.')
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        for interval, period in pairs:
+            for symbol in tickers:
+                try:
+                    with ThreadPoolExecutor(max_workers=1) as executor:
+                        future = executor.submit(fetch_historical_data, symbol, period, interval)
+                        historical = future.result(timeout=BACKFILL_TIMEOUT_SECONDS)
+                    if not historical:
+                        logging.warning(f'Backfill: no {interval}/{period} data for {symbol}')
+                        continue
+                    for day_rows in split_by_day(historical):
+                        upsert_historical_data(cursor, symbol, day_rows)
+                    conn.commit()
+                    logging.info(
+                        f'Backfill: saved {len(historical)} rows of {interval}/{period} for {symbol} '
+                        f'({historical[0]["date"]} to {historical[-1]["date"]})'
+                    )
+                except FuturesTimeoutError:
+                    conn.rollback()
+                    logging.error(f'Backfill: timeout fetching {interval}/{period} for {symbol}')
+                except Exception as e:
+                    conn.rollback()
+                    logging.exception(f'Backfill: error on {interval}/{period} for {symbol}: {e}')
+    finally:
+        conn.close()
+    logging.info('Backfill complete')
 
 def get_db_connection():
     """Create connection to Supabase PostgreSQL."""
@@ -210,11 +311,21 @@ def main(mytimer: func.TimerRequest) -> None:
     if mytimer.past_due:
         logging.warning('Timer trigger is past due!')
 
+    # One-off refill, any hour. The normal run below still follows, so a
+    # setting left behind costs time but never stops ingestion.
+    backfill = parse_manual_backfill(os.environ.get('MANUAL_BACKFILL', ''))
+    if backfill:
+        run_manual_backfill(*backfill)
+    elif os.environ.get('MANUAL_BACKFILL', '').strip():
+        logging.error("MANUAL_BACKFILL is malformed; expected '<tickers>|<interval>:<period>,...'. Ignored.")
+
     if outside_weekday_window():
         logging.info('Outside 09:00-16:55 ET — skipping.')
         return
 
     logging.info(f'ScheduledDataIngestion started at {utc_timestamp}')
+
+    warm_backend()
 
     tickers = get_ticker_list()
     logging.info(f'Fetching data for tickers: {tickers}')
@@ -268,7 +379,7 @@ def main(mytimer: func.TimerRequest) -> None:
             for symbol in tickers:
                 try:
                     with ThreadPoolExecutor(max_workers=1) as executor:
-                        future = executor.submit(fetch_historical_data, symbol, '5d', '1d')
+                        future = executor.submit(fetch_historical_data, symbol, DAILY_REFRESH_PERIOD, '1d')
                         historical = future.result(timeout=TICKER_TIMEOUT_SECONDS)
 
                     if historical:
@@ -304,8 +415,8 @@ def main(mytimer: func.TimerRequest) -> None:
             # multi-tick gap" — not the maximum yfinance allows. Each tick
             # only needs to land the last 1–2 bars; re-pulling 5d of 5m every
             # 5 min was paying for ~1,500 unchanged rows per symbol per tick.
-            # If the function is offline longer than the window below, use
-            # repair_historical.py to backfill.
+            # If the function is offline longer than the window below, set
+            # MANUAL_BACKFILL (see parse_manual_backfill) for one run.
             intraday_intervals = [
                 ('1m', '1d'),
                 ('5m', '1d'),
