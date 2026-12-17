@@ -156,7 +156,7 @@ export default function DeskPanel() {
                 {plan.sizes.map((s, i) => (
                   <tr key={i} className={s.qty === 0 ? 'skip' : ''}>
                     <td>{s.name}</td>
-                    <td>{s.qty} {s.market === 'NAS100' ? 'units' : 'MNQ'}{s.qty === 0 ? ' (skip: stop too wide)' : ''}</td>
+                    <td>{s.qty} {s.market === 'NAS100' ? 'units' : 'MNQ'}{s.qty === 0 ? ' (skip: stop too wide)' : ''}{s.over ? ` ($${f2(s.over)} over budget)` : ''}</td>
                     <td>${f2(s.riskUsd)}</td>
                     <td>${s.risk}</td>
                   </tr>

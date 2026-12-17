@@ -9,7 +9,9 @@
  *   * NAS100 (Hyperliquid xyz:XYZ100, which MFP's composite prices off) has no futures basis, so each NQ level is
  *     moved by the NQ − NAS100 gap at the 09:29 bar (before the open: the latest minute both feeds have). Checked
  *     on Apr–Nov 2026: the same trade on 158 of 162 sessions; the gap drifts ≤ ~10 pts on 90% of RTH minutes.
- *   * Size: whole MNQ = floor(risk $ / (stop pts × $2)); NAS100 units (1 unit = $1/pt) floored to 0.01.
+ *   * Size: whole MNQ = floor(risk $ / (stop pts × $2)), plus one more contract when that one goes over the budget
+ *     by at most MNQ_RISK_SLACK (10%: $455 still takes 1 MNQ up to a 250.25-pt stop); NAS100 units (1 unit = $1/pt)
+ *     floored to 0.01, which never overshoots by more than a cent a point, so they get no slack.
  */
 
 import { wallsFor, breakOrders, isHalfDay, etDateKey } from './ivWalls'
@@ -18,6 +20,8 @@ import { etMinuteOfDay } from './backtest/time'
 export const NQ_TICK = 0.25
 export const MNQ_POINT_VALUE = 2
 export const NAS100_UNIT_STEP = 0.01
+/** How far over its risk budget a whole-MNQ size may go rather than round down (fraction of the budget). */
+export const MNQ_RISK_SLACK = 0.1
 
 // NYSE full closures, the same list as NYSE_CLOSED in functions/ml/iv_wall_paper.py. Extend both together.
 export const NYSE_CLOSED = new Set([
@@ -118,8 +122,11 @@ export function sizeFor(account, riskPts) {
     const qty = Math.floor(account.risk / riskPts / NAS100_UNIT_STEP + 1e-9) * NAS100_UNIT_STEP
     return { qty: round2(qty), riskUsd: round2(qty * riskPts) }
   }
-  const qty = Math.floor(account.risk / (riskPts * MNQ_POINT_VALUE) + 1e-9)
-  return { qty, riskUsd: round2(qty * riskPts * MNQ_POINT_VALUE) }
+  const perContract = riskPts * MNQ_POINT_VALUE
+  let qty = Math.floor(account.risk / perContract + 1e-9)
+  if ((qty + 1) * perContract <= account.risk * (1 + MNQ_RISK_SLACK) + 1e-9) qty += 1
+  const riskUsd = round2(qty * perContract)
+  return riskUsd > account.risk ? { qty, riskUsd, over: round2(riskUsd - account.risk) } : { qty, riskUsd }
 }
 
 /**
@@ -183,7 +190,7 @@ export function planText(plan) {
     out.push(`Risk ${f2(plan.riskPts)} pts per trade`)
     for (const s of plan.sizes) {
       const unit = s.market === 'NAS100' ? 'units' : 'MNQ'
-      out.push(`  ${s.name}: ${s.qty} ${unit} (risks $${f2(s.riskUsd)} of $${s.risk})${s.qty === 0 ? '  SKIP: stop too wide for the budget' : ''}`)
+      out.push(`  ${s.name}: ${s.qty} ${unit} (risks $${f2(s.riskUsd)} of $${s.risk})${s.qty === 0 ? '  SKIP: stop too wide for the budget' : ''}${s.over ? `  ($${f2(s.over)} over budget, within the ${MNQ_RISK_SLACK * 100}% slack)` : ''}`)
     }
     out.push('', `Orders live 09:30–15:30 ET as an OCO pair, one trade per wall, flat at ${plan.halfDay ? '12:55' : '15:55'} ET.`,
       'No trade if NQ opens outside the walls. A wall touched while you are in a trade is dead for the day.')

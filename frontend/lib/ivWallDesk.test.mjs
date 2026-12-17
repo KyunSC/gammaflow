@@ -89,9 +89,13 @@ test('measureGap flags NQ pinned at one price (limit lock)', () => {
   assert.equal(measureGap(nq, nas, '2026-12-14').locked, true)
 })
 
-test('sizeFor floors whole MNQ and NAS100 units to 0.01', () => {
+test('sizeFor floors whole MNQ (with 10% slack for one more) and NAS100 units to 0.01', () => {
   assert.deepEqual(sizeFor({ market: 'NQ', risk: 455 }, 150), { qty: 1, riskUsd: 300 })
-  assert.deepEqual(sizeFor({ market: 'NQ', risk: 455 }, 240), { qty: 0, riskUsd: 0 })
+  assert.deepEqual(sizeFor({ market: 'NQ', risk: 455 }, 236.75), { qty: 1, riskUsd: 473.5, over: 18.5 })   // 2026-12-17
+  assert.deepEqual(sizeFor({ market: 'NQ', risk: 455 }, 250.25), { qty: 1, riskUsd: 500.5, over: 45.5 })   // exactly +10%
+  assert.deepEqual(sizeFor({ market: 'NQ', risk: 455 }, 250.5), { qty: 0, riskUsd: 0 })
+  assert.deepEqual(sizeFor({ market: 'NQ', risk: 1000 }, 230), { qty: 2, riskUsd: 920 })                    // 3 = $1,380: no
+  assert.deepEqual(sizeFor({ market: 'NQ', risk: 1000 }, 180), { qty: 3, riskUsd: 1080, over: 80 })
   assert.deepEqual(sizeFor({ market: 'NAS100', risk: 750 }, 150), { qty: 5, riskUsd: 750 })
   assert.deepEqual(sizeFor({ market: 'NAS100', risk: 455 }, 150), { qty: 3.03, riskUsd: 454.5 })
 })
