@@ -20,6 +20,12 @@ Setup:
 4. Actions tab → "IV-wall levels" → Run workflow, to test. Watch the repo (owners do by default) and allow push
    notifications in the GitHub app.
 
+Timing: GitHub's `schedule:` trigger is best-effort and on this repo fired hours off-time (Dec 15–17 2026: no run in
+either window, so nothing was posted). The Azure function `ScheduledIvDeskDispatch` (in `functions/`) starts the
+workflow by `workflow_dispatch` at 08:20 and 09:25 ET instead; give it app settings `IV_DESK_REPO` and
+`IV_DESK_DISPATCH_TOKEN` (fine-grained token, this repo only, Actions: read and write). The cron lines stay as a
+fallback; an off-time scheduled run posts nothing.
+
 Data: Yahoo (NQ=F 1h for the 16:00 closes, ^VXN daily, NQ=F 1m) and Hyperliquid `xyz:XYZ100` 1m, read directly.
 Cost: about 90 short runs a month (half are the other daylight-saving slot and exit early), well inside the free
 2,000 private-repo Actions minutes.
