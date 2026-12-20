@@ -69,10 +69,19 @@ jobs:
             printf '**MFP bot: FAILED**\n\nThe run stopped before it could report. Check the account and the run log.\n' > bot-out.md
           fi
           gh label create mfp-bot --color d93f0b --description "MFP bot runs" --force >/dev/null
-          num=$(gh issue list --label iv-wall --state open --json number --jq '.[0].number // empty')
-          if [ -z "$num" ]; then num=$(gh issue list --label mfp-bot --state open --json number --jq '.[0].number // empty'); fi
+          # Only today's issue: an older one left open (a day the levels workflow did not post) is never used.
+          today=$(TZ=America/New_York date +%F)
+          num=$(gh issue list --label iv-wall --state open --json number,title \
+                  --jq ".[] | select(.title | startswith(\"IV wall $today\")) | .number" | head -1)
           if [ -z "$num" ]; then
-            gh issue create --title "MFP bot $(TZ=America/New_York date +%F)" --label mfp-bot --body-file bot-out.md >/dev/null
+            num=$(gh issue list --label mfp-bot --state open --json number,title \
+                    --jq ".[] | select(.title == \"MFP bot $today\") | .number" | head -1)
+          fi
+          if [ -z "$num" ]; then
+            for old in $(gh issue list --label mfp-bot --state open --json number --jq '.[].number'); do
+              gh issue close "$old" >/dev/null
+            done
+            gh issue create --title "MFP bot $today" --label mfp-bot --body-file bot-out.md >/dev/null
             echo "posted on a new issue"; exit 0
           fi
           last=$(gh issue view "$num" --json comments --jq '[.comments[].body | select(startswith("**MFP bot"))] | last // ""')
