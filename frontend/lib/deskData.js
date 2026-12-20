@@ -50,7 +50,7 @@ export async function nas100Bars(nowMs, hours = 6) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ type: 'candleSnapshot', req: { coin: 'xyz:XYZ100', interval: '1m', startTime: nowMs - hours * 3600_000, endTime: nowMs } }),
   })
-  return rows.map(r => ({ time: Math.floor(r.t / 1000), high: Number(r.h), low: Number(r.l), close: Number(r.c) }))
+  return rows.map(r => ({ time: Math.floor(r.t / 1000), open: Number(r.o), high: Number(r.h), low: Number(r.l), close: Number(r.c) }))
 }
 
 export const toBarList = c => c.time.map((t, i) => ({ time: t, high: c.high[i], low: c.low[i], close: c.close[i] }))

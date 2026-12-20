@@ -29,3 +29,28 @@ fallback; an off-time scheduled run posts nothing.
 Data: Yahoo (NQ=F 1h for the 16:00 closes, ^VXN daily, NQ=F 1m) and Hyperliquid `xyz:XYZ100` 1m, read directly.
 Cost: about 90 short runs a month (half are the other daylight-saving slot and exit early), well inside the free
 2,000 private-repo Actions minutes.
+
+## MFP bot (optional)
+
+`.github/workflows/mfp-bot.yml` places the NAS100 orders itself, through MFP's REST API, on the accounts you name.
+Each session: at 09:30 ET one stop entry per wall with its stop and target attached, at 15:35 unfilled entries are
+cancelled, at 15:55 an open trade is closed (12:55 on a half day). Results are comments on the day's `IV wall`
+issue. It only touches orders it placed and a NAS100 position opened by one of them, and it stays out of an
+account that already has a NAS100 position or entry order of yours, so do not also place the day's orders by hand.
+
+Setup:
+1. On MFP: Settings → API Keys → Create API Key, **Live**, Read And Trade, **Selected Accounts** with only the
+   account(s) the bot may trade. The key then cannot reach any other account.
+2. In this private repo, Settings → Secrets and variables → Actions:
+   - secret `MFP_API_KEY`: the key;
+   - secret `MFP_IV_ACCOUNTS`: `[{ "account": "<account number>", "risk": 455 }]` (dollars at risk per trade);
+   - variable `MFP_BOT`: `dry` to start (reads, posts what it would do, sends nothing), `on` to trade, anything
+     else to stop. Stopping leaves orders and a trade that are already at MFP as they are.
+3. Copy `mfp-bot.yml` into `.github/workflows/`. It runs the code on `KyunSC/gammaflow@main`; set `ref:` to a
+   commit to pin the version that trades.
+4. Azure: deploy `ScheduledMfpBotDispatch` and set app setting `MFP_BOT_WORKFLOW=mfp-bot.yml` (it reuses
+   `IV_DESK_REPO` and `IV_DESK_DISPATCH_TOKEN`). It starts the workflow at 09:25, 09:40, 12:50, 12:57, 15:30,
+   15:50 and 15:57 ET; the script waits for the exact step time and repeats are harmless.
+
+If a run fails the issue gets `MFP bot: FAILED` and GitHub mails the failed run. The stop and target of an open
+trade rest at MFP, so they do not depend on any later run; the 15:55 close does, which is why it is started twice.

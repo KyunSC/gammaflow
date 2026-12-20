@@ -1,0 +1,81 @@
+name: MFP bot
+
+# Trades the IV-wall break on MFP's NAS100 perp through MFP's REST API, on the account(s) named in the
+# MFP_IV_ACCOUNTS secret, and posts what it did on the day's "IV wall" issue in THIS private repo.
+#
+# The code comes from the public KyunSC/gammaflow repo (frontend/scripts/mfp-iv-wall.mjs); the key, the account
+# numbers and the results stay here, private. Template kept in gammaflow under tools/iv-desk-repo.
+#
+# It has no schedule of its own (GitHub's cron fires hours late on this repo): the Azure function
+# ScheduledMfpBotDispatch starts it a few minutes before each step and the script waits for the exact time.
+# A run at any other time is safe: the script acts by the New York clock and never places an order twice.
+#
+# Switch: repository variable MFP_BOT = on (send orders) | dry (read only, post what it would do) | anything
+# else or unset (do nothing). Turning it off does not touch orders or a trade that are already at MFP.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: mfp-bot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    if: vars.MFP_BOT == 'on' || vars.MFP_BOT == 'dry'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4          # the public code
+        with:
+          repository: KyunSC/gammaflow
+          ref: main
+          path: gammaflow
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: gammaflow/frontend/package-lock.json
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: gammaflow/frontend
+
+      - name: Run the bot
+        id: bot
+        working-directory: gammaflow/frontend
+        env:
+          MFP_API_KEY: ${{ secrets.MFP_API_KEY }}
+          MFP_IV_ACCOUNTS: ${{ secrets.MFP_IV_ACCOUNTS }}
+          MFP_OUT: ${{ github.workspace }}/bot-out.md
+          MODE: ${{ vars.MFP_BOT }}
+        run: |
+          if [ "$MODE" = "on" ]; then send=--send; else send=; fi
+          node scripts/mfp-iv-wall.mjs run --wait --live $send
+
+      - name: Post the result
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OUTCOME: ${{ steps.bot.outcome }}
+        run: |
+          if [ ! -f bot-out.md ]; then
+            if [ "$OUTCOME" = "success" ]; then echo "nothing to post"; exit 0; fi
+            printf '**MFP bot: FAILED**\n\nThe run stopped before it could report. Check the account and the run log.\n' > bot-out.md
+          fi
+          gh label create mfp-bot --color d93f0b --description "MFP bot runs" --force >/dev/null
+          num=$(gh issue list --label iv-wall --state open --json number --jq '.[0].number // empty')
+          if [ -z "$num" ]; then num=$(gh issue list --label mfp-bot --state open --json number --jq '.[0].number // empty'); fi
+          if [ -z "$num" ]; then
+            gh issue create --title "MFP bot $(TZ=America/New_York date +%F)" --label mfp-bot --body-file bot-out.md >/dev/null
+            echo "posted on a new issue"; exit 0
+          fi
+          last=$(gh issue view "$num" --json comments --jq '[.comments[].body | select(startswith("**MFP bot"))] | last // ""')
+          if [ "$last" = "$(cat bot-out.md)" ]; then echo "same as the last post"; exit 0; fi
+          gh issue comment "$num" --body-file bot-out.md >/dev/null
+          echo "posted on issue $num"

@@ -38,9 +38,9 @@ def dispatch_kind(now_et):
     return None
 
 
-def dispatch(repo, token, ref='main'):
+def dispatch(repo, token, ref='main', workflow=WORKFLOW_FILE):
     """POST the workflow_dispatch; returns the HTTP status (204 on success). Raises on network errors."""
-    url = f'https://api.github.com/repos/{repo}/actions/workflows/{WORKFLOW_FILE}/dispatches'
+    url = f'https://api.github.com/repos/{repo}/actions/workflows/{workflow}/dispatches'
     request = urllib.request.Request(
         url,
         data=json.dumps({'ref': ref}).encode(),
