@@ -306,3 +306,65 @@ test('nothing happens outside a session or before the open', async () => {
   }
   assert.equal(mfp.calls.place.length, 0)
 })
+
+// The one-contract feed (lib/deskContract.js chooseFeed's shape without its closes); invented values.
+const feedFor = (k, extra = {}) => ({
+  key: k, symbol: 'NQH27.CME', micro: 'MNQH27', source: 'contract', skip: null, warnings: [],
+  notes: ['Bars: NQH27.CME, one contract (no roll skip).'], ...extra,
+})
+const withFeed = (hh, mm, feed, liveSymbol = 'NQH27.CME', inputOpts = {}) => async nowMs => ({ ...(await inputs(hh, mm, inputOpts)(nowMs)), feed, liveSymbol })
+
+test('place with a feed: a feed skip is no trade, not a failure', async () => {
+  const mfp = fakeMfp()
+  const skip = 'no usable NQH27.CME bars from Yahoo (only 3 sessions), and NQ=F cannot be trusted in roll week'
+  const out = await runAt(9, 30, mfp, { send: true, loadInputs: withFeed(9, 30, feedFor(KEY, { skip })) })
+  assert.equal(out.note, `no trade today: ${skip}`)
+  assert.equal(out.failures, 0)
+  assert.equal(mfp.calls.place.length, 0)
+})
+
+test('place with a feed: a feed warning or minute bars of another symbol send nothing', async () => {
+  let mfp = fakeMfp()
+  const warn = 'NQH27.CME and NQ=F disagree by 12.50 pts outside roll week: check which contract month you trade before using these levels.'
+  let out = await runAt(9, 30, mfp, { send: true, loadInputs: withFeed(9, 30, feedFor(KEY, { warnings: [warn] })) })
+  assert.match(out.note, /needs a look: NQH27\.CME and NQ=F disagree/)
+  assert.equal(out.failures, 1)
+  assert.equal(mfp.calls.place.length, 0)
+
+  mfp = fakeMfp()
+  out = await runAt(9, 30, mfp, { send: true, loadInputs: withFeed(9, 30, feedFor(KEY), 'NQ=F') })
+  assert.match(out.note, /needs a look: The NQ minute bars are NQ=F but the closes are NQH27\.CME/)
+  assert.equal(out.failures, 1)
+  assert.equal(mfp.calls.place.length, 0)
+})
+
+test('place with a feed: the switch Monday trades like any session', async () => {
+  const mfp = fakeMfp()
+  const out = await runAt(9, 30, mfp, { send: true, loadInputs: withFeed(9, 30, feedFor(KEY)) })
+  assert.deepEqual(out.results.map(r => [r.wall, r.action]), [['U', 'placed'], ['L', 'placed']])
+  assert.equal(out.failures, 0)
+  assert.equal(mfp.calls.place[0].trigger_price, plan0.nas.long.entry)
+})
+
+test('place with a feed: the first session after the third Friday places both entries', async () => {
+  // Invented closes through Fri Dec 18 and a run on Mon Dec 21 at 09:30.
+  const closes = history()
+  let c = closes.at(-1).c
+  for (const d of [14, 15, 16, 17, 18]) { c *= d % 2 ? 1.01 : 1 / 1.01; closes.push({ d: key(d), c }) }
+  const v = [...vols, { d: key(18), c: 22 }]
+  const at = (hh, mm, n, px) => Array.from({ length: n }, (_, i) => ({ time: et(21, hh, mm) + i * 60, open: px, high: px + 1, low: px - 1, close: px }))
+  const mfp = fakeMfp({ mid: c - GAP })
+  const out = await runIvWall({
+    mfp, nowMs: et(21, 9, 30, 10) * 1000, accounts: [ACCOUNT], send: true, leverage: 12, sleep: async () => {},
+    loadInputs: async () => ({
+      closes, vols: v, feed: feedFor(key(21)), liveSymbol: 'NQH27.CME',
+      nq1m: at(9, 0, 30, c), nas1m: [...at(9, 0, 30, c - GAP), ...at(9, 30, 1, c - GAP)],
+    }),
+  })
+  assert.equal(out.key, key(21))
+  assert.deepEqual(out.results.map(r => [r.wall, r.action]), [['U', 'placed'], ['L', 'placed']])
+  assert.equal(out.failures, 0)
+  const plan = deskPlan({ key: key(21), closes, vols: v, accounts: [], gap: measureGap(at(9, 0, 30, c), at(9, 0, 30, c - GAP), key(21)) })
+  assert.equal(mfp.calls.place[0].trigger_price, plan.nas.long.entry)
+  assert.equal(mfp.calls.place[1].trigger_price, plan.nas.short.entry)
+})

@@ -1,8 +1,9 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ivWallSeries, etDateKey } from '../lib/ivWalls'
 import { deskPlan, measureGap, targetSession, orderLines, gapLabel, DEFAULT_ACCOUNTS } from '../lib/ivWallDesk'
+import { NO_ROLLS } from '../lib/deskContract'
 import { sizingAccounts } from '../lib/propAccounts'
 import AccountsPanel from './AccountsPanel'
 
@@ -16,10 +17,11 @@ async function getJson(url) {
   return j
 }
 
-/** Today's session status from the 5m bars, in the chart indicator's words. */
+/** Today's session status from the 5m bars, in the chart indicator's words. The bars and closes are one
+ *  contract's, so the calendar roll rule stays off. */
 function sessionStatus(key, bars5, closes, vols) {
   if (!bars5.time.length) return null
-  const res = ivWallSeries(bars5, closes, vols)
+  const res = ivWallSeries(bars5, closes, vols, { rollSessions: NO_ROLLS })
   const w = res.sessions.get(key)
   if (!w || w.skip || w.openedOutside === undefined) return null
   if (w.openedOutside) return { tone: 'warn', text: 'Opened outside the walls: no trade today' }
@@ -70,10 +72,15 @@ function Orders({ title, sub, orders }) {
 
 export default function DeskPanel() {
   const [registry, setRegistry] = useState(null)   // { accounts, rows } from /api/accounts (ledger.csv + accounts.json)
-  const [daily, setDaily] = useState(null)      // { closes, vols }, every 15 min
-  const [live, setLive] = useState(null)        // { nq1m, nas1m, bars5 }, every minute
+  const [daily, setDaily] = useState(null)      // { closes, vols, feed }, every 15 min
+  const [live, setLive] = useState(null)        // { symbol, nq1m, nas1m, bars5 }, every minute
   const [error, setError] = useState(null)
   const [updated, setUpdated] = useState(null)
+  // The live bars must be the closes' symbol (deskPlan drops the NAS100 levels otherwise); a ref keeps the
+  // minute timer stable when the daily feed changes.
+  const feedSymbol = daily?.feed?.symbol ?? null
+  const symbolRef = useRef(null)
+  const reloadedFor = useRef(null)
 
   useEffect(() => {
     fetch('/api/accounts', { cache: 'no-store' }).then(r => (r.ok ? r.json() : null))
@@ -92,7 +99,8 @@ export default function DeskPanel() {
 
   const loadLive = useCallback(async () => {
     try {
-      setLive(await getJson('/api/desk?part=live'))
+      const sym = symbolRef.current
+      setLive(await getJson(sym ? `/api/desk?part=live&symbol=${encodeURIComponent(sym)}` : '/api/desk?part=live'))
       setUpdated(Math.floor(Date.now() / 1000))
     } catch { /* keep the last bars; the gap label shows their time */ }
   }, [])
@@ -104,13 +112,30 @@ export default function DeskPanel() {
     return () => { clearInterval(a); clearInterval(b) }
   }, [loadDaily, loadLive])
 
+  // Once the daily feed names its symbol (or changes it), fetch the live bars of that symbol at once.
+  useEffect(() => {
+    symbolRef.current = feedSymbol
+    if (feedSymbol) loadLive()
+  }, [feedSymbol, loadLive])
+
   const key = targetSession(Math.floor(Date.now() / 1000))
+
+  // Closes loaded for another session (e.g. the panel stayed open past 16:00): reload them, once per pair.
+  const feedKey = daily?.feed?.key
+  useEffect(() => {
+    if (!feedKey || feedKey === key || reloadedFor.current === `${feedKey}>${key}`) return
+    reloadedFor.current = `${feedKey}>${key}`
+    loadDaily()
+  }, [feedKey, key, loadDaily])
+
   const gap = live ? measureGap(live.nq1m, live.nas1m, key) : null
   const sized = registry ? sizingAccounts(registry.accounts) : []
   const accounts = sized.length ? sized : DEFAULT_ACCOUNTS
-  const plan = daily ? deskPlan({ key, closes: daily.closes, vols: daily.vols, accounts, gap }) : null
-  const status = plan && !plan.skip && live ? sessionStatus(key, live.bars5, daily.closes, daily.vols) : null
+  const plan = daily ? deskPlan({ key, closes: daily.closes, vols: daily.vols, accounts, gap, feed: daily.feed, liveSymbol: live?.symbol }) : null
+  const sameSymbol = !!live?.symbol && live.symbol === feedSymbol
+  const status = plan && !plan.skip && live && sameSymbol ? sessionStatus(key, live.bars5, daily.closes, daily.vols) : null
   const w = plan?.walls
+  const notes = plan?.notes?.length ? plan.notes.map((x, i) => <p key={i} className="desk-note">{x}</p>) : null
 
   return (
     <main className="desk">
@@ -129,6 +154,7 @@ export default function DeskPanel() {
 
       {error && <p className="desk-warn">{error}</p>}
       {!plan && !error && <p className="desk-note">Loading closes and VXN…</p>}
+      {plan?.skip && notes}
 
       {plan && !plan.skip && (
         <>
@@ -139,9 +165,10 @@ export default function DeskPanel() {
             <div><span>Sigma</span><b>{f2(w.sigma)}</b><small>IV {f2(w.sigmaIv)} · HV {f2(w.sigmaHv)}</small></div>
             <div><span>VXN</span><b>{f2(w.vol)}</b><small>{w.volDate}</small></div>
           </div>
+          {notes}
 
           <div className="desk-cards">
-            <Orders title="NQ · Lucid" sub="MNQ, tick-rounded" orders={plan.nq} />
+            <Orders title="NQ · Lucid" sub={`${plan.micro}, tick-rounded`} orders={plan.nq} />
             {plan.nas
               ? <Orders title="NAS100 · MFP" sub={gapLabel(plan.gap)} orders={plan.nas} />
               : <section className="desk-card"><h2>NAS100 · MFP</h2><p className="desk-note">Waiting for NQ and NAS100 1m bars to measure the gap.</p></section>}

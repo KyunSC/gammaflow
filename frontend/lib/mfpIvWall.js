@@ -19,7 +19,9 @@
  *
  * Differences from the frozen backtest (functions/ml): the open gate and the touched-wall check read NAS100's own
  * minute bars (Hyperliquid xyz:XYZ100, real time) against the shifted walls, not NQ; and both entries rest at once
- * instead of one order moved to the nearer wall every 5 minutes, which gives the same fills.
+ * instead of one order moved to the nearer wall every 5 minutes, which gives the same fills. The NQ closes and the
+ * minute bars for the gap are one quarterly contract's own (lib/deskContract.js), so there is no roll skip: the
+ * switch session trades like any other, and minute bars of another symbol than the closes mean no orders.
  */
 
 import { etDateKey, rthCloseMinute } from './ivWalls'
@@ -188,7 +190,8 @@ const etClock = t => new Date(t * 1000).toLocaleTimeString('en-US', { timeZone: 
 
 /**
  * One run of the bot at `nowMs`. `accounts` from resolveAccounts; `loadInputs(nowMs)` gives
- * { closes, vols, nq1m, nas1m } (lib/deskData.js). Without `send` nothing is written to MFP: it reads and reports
+ * { closes, vols, feed, nq1m, nas1m, liveSymbol } (lib/deskData.js; feed and liveSymbol may be left out).
+ * Without `send` nothing is written to MFP: it reads and reports
  * what it would do. `say` gets status lines without prices, `detail` the lines with levels.
  * Returns { phase, key, results: [{ account, wall, action, note }], failures, note, quiet }; `quiet` marks a run
  * that found nothing to do and nothing wrong (not worth a notification).
@@ -218,12 +221,16 @@ export async function runIvWall({
   if (phase === 'early' || phase === 'wait') return done('before the open: nothing to do yet', true)
 
   if (phase === 'place') {
-    const { closes, vols, nq1m, nas1m } = await loadInputs(nowMs)
-    const gap = measureGap(nq1m, nas1m, key)
-    const plan = deskPlan({ key, closes, vols, accounts: accounts.map(a => ({ name: a.name, market: 'NAS100', risk: a.risk })), gap })
+    const { closes, vols, feed = null, nq1m, nas1m, liveSymbol = null } = await loadInputs(nowMs)
+    const plan = deskPlan({
+      key, closes, vols, accounts: accounts.map(a => ({ name: a.name, market: 'NAS100', risk: a.risk })),
+      gap: measureGap(nq1m, nas1m, key), feed, liveSymbol,
+    })
     if (plan.skip) return done(`no trade today: ${plan.skip}`)
     if (plan.warnings.length) { out.failures++; return done(`no orders, the plan needs a look: ${plan.warnings.join(' | ')}`) }
     if (!plan.nas) { out.failures++; return done('no orders: no NAS100 levels') }
+    // The plan's gap, not measureGap's: deskPlan drops it when the minute bars are another symbol than the closes.
+    const gap = plan.gap
     const gapAge = etDateKey(gap.time) === key ? RTH_OPEN - 1 - etMinuteOfDay(gap.time) : Infinity
     if (gapAge > GAP_MAX_AGE_MIN) { out.failures++; return done(`no orders: the newest NQ − NAS100 gap is from ${etClock(gap.time)} ET, too old`) }
     say(`gap measured at ${etClock(gap.time)} ET${gap.final ? ' (the 09:29 bar)' : ' (the 09:29 bar is not there yet)'}`)

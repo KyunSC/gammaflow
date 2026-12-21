@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createJiti } from 'jiti'
 const jiti = createJiti(import.meta.url)
 const ivWallsMod = await jiti.import('./ivWalls.js')
-const { wallsFor, isRollSession, rthCloses, dailyCloses, ivWallSeries, breakOrders, sessionKey } = ivWallsMod
+const { wallsFor, isRollSession, rthCloses, dailyCloses, ivWallSeries, breakOrders, sessionKey, rthLastBarMinutes } = ivWallsMod
 
 // October 2026 is EDT: ET = UTC − 4h.
 const et = (day, hh, mm, month = 10) => Date.UTC(2026, month - 1, day, hh + 4, mm) / 1000
@@ -51,6 +51,33 @@ test('wallsFor is causal and skips what the backtest skipped', () => {
   assert.equal(wallsFor('2026-11-20', closes, vols).skip, 'no recent vol-index close')
 })
 
+test('an empty rollSessions set switches the calendar roll rule off', () => {
+  // Invented weekday closes Nov 16 → Dec 21 2026, alternating ±1%, and a +5% jump into Monday Dec 21.
+  const closes = []
+  let c = 20000
+  for (let t = Date.UTC(2026, 10, 16); t <= Date.UTC(2026, 11, 21); t += 86400000) {
+    const dow = new Date(t).getUTCDay()
+    if (dow === 0 || dow === 6) continue
+    const d = new Date(t).toISOString().slice(0, 10)
+    if (closes.length) c *= d === '2026-12-21' ? 1.05 : closes.length % 2 ? 1.01 : 1 / 1.01
+    closes.push({ d, c })
+  }
+  const v = [{ d: '2026-12-18', c: 20 }, { d: '2026-12-21', c: 20 }]
+  const toFri = closes.filter(x => x.d < '2026-12-21')
+  assert.equal(wallsFor('2026-12-21', toFri, v).skip, 'contract roll')
+  const mon = wallsFor('2026-12-21', toFri, v, { rollSessions: new Set() })
+  assert.equal(mon.skip, undefined)
+  assert.equal(mon.pcDate, '2026-12-18')
+  // Dec 22: the calendar rule drops the returns ending Dec 18 and Dec 21; with no rolls all 20 last returns count.
+  const rets = closes.slice(1).map((x, i) => Math.log(x.c / closes[i].c)).slice(-20)
+  const mean = rets.reduce((s, x) => s + x, 0) / 20
+  const sd = Math.sqrt(rets.reduce((s, x) => s + (x - mean) ** 2, 0) / 19)
+  const tue = wallsFor('2026-12-22', closes, v, { rollSessions: new Set() })
+  assert.ok(Math.abs(tue.sigmaHv - closes.at(-1).c * sd) < 1e-6)
+  const calendar = wallsFor('2026-12-22', closes, v)
+  assert.ok(tue.sigmaHv > calendar.sigmaHv * 1.2, `${tue.sigmaHv} vs ${calendar.sigmaHv}`)
+})
+
 test('rthCloses keeps the last 09:30–16:00 close of each ET day; dailyCloses keys by ET date', () => {
   const time = [et(5, 9, 0), et(5, 15, 0), et(5, 16, 0), et(6, 15, 0)]
   const close = [1, 2, 3, 4]
@@ -58,6 +85,16 @@ test('rthCloses keeps the last 09:30–16:00 close of each ET day; dailyCloses k
   assert.deepEqual(dailyCloses([et(6, 9, 30), et(5, 9, 30)], [11, 10]), [{ d: key(5), c: 10 }, { d: key(6), c: 11 }])
   assert.equal(sessionKey(et(5, 18, 0)), key(6))  // Globex evening counts toward the next session
   assert.equal(sessionKey(et(5, 17, 0)), key(5))
+})
+
+test('rthLastBarMinutes gives the start minute of each date\'s last RTH bar', () => {
+  // Day 5 complete to the 15:00 bar (bars outside 09:30–16:00 ignored), day 6 stalls at the 11:00 bar.
+  const time = [et(5, 9, 0), et(5, 15, 0), et(5, 10, 0), et(5, 16, 0), et(5, 18, 0), et(6, 10, 0), et(6, 11, 0), NaN]
+  const m = rthLastBarMinutes(time)
+  assert.deepEqual([...m], [[key(5), 15 * 60], [key(6), 11 * 60]])
+  // rthCloses still keeps day 6 (the feed's last day looks live): this is what callers check against.
+  assert.deepEqual(rthCloses(time.slice(0, 7), [1, 2, 3, 4, 5, 6, 7]).map(x => x.d), [key(5), key(6)])
+  assert.equal(rthLastBarMinutes([]).size, 0)
 })
 
 // One session of 5m bars on 2026-11-02 (EST from Nov 1: ET = UTC − 5h).

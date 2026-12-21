@@ -9,7 +9,8 @@
  * Inputs are plain sorted arrays [{ d: 'YYYY-MM-DD', c }] keyed by ET session date, so the math is causal by
  * construction: a session's walls only read closes dated before it. Signals replay the backtest's rules on the
  * chart's own bars; the differences (decisions on every bar instead of every 5-minute close, Yahoo's
- * continuous contract, roll days from the calendar) are listed in the panel.
+ * continuous contract with a calendar roll rule that can miss Yahoo's real switch) are listed in the panel. The desk
+ * reads one contract's own bars instead and switches the roll rule off (lib/deskContract.js).
  */
 
 import { etMinuteOfDay } from './backtest/time'
@@ -57,9 +58,14 @@ export function quarterlyExpiry(key) {
   return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
 }
 
-/** True when session `key` is the first one on a new contract. Yahoo's NQ=F / ES=F switch to the next
- *  contract on the first session after the quarterly third Friday (checked against NQZ26 in Sep 2026), so
- *  that session's prior close is the old contract's. The backtest skipped its own roll day the same way. */
+/** True on the first session after a quarterly third Friday. A calendar rule, kept for the chart indicator and the
+ *  replay script's default, which run on Yahoo's continuous series. It does not mark Yahoo's real switch: in Dec
+ *  2026 intraday NQ=F switched on 2026-12-14 at 11:30 ET, early in expiry week (the only switch checked against
+ *  the contract's own bars); a comparison with Databento puts the earlier switches since Sep 2025 early in expiry
+ *  week too, at varying times.
+ *  The backtest never used it: it skipped Databento's volume-roll session, an earlier date. The desk, the bot and
+ *  the paper journal's Yahoo source use one contract's own bars instead (lib/deskContract.js) and pass an empty
+ *  rollSessions set. */
 export function isRollSession(key, prevKey) {
   const f = quarterlyExpiry(key)
   return !!f && !!prevKey && prevKey <= f && f < key
@@ -112,6 +118,23 @@ export function rthCloses(time, close) {
     .map(d => ({ d, c: byDay.get(d).c }))
 }
 
+/**
+ * ET date -> start minute (ET minute of day) of that date's last bar inside 09:30–16:00, from bar start times.
+ * rthCloses keeps a date whose bars stop inside RTH when it is the feed's last day, so callers use this to tell a
+ * final close from a feed that stalled (lib/deskData.js, scripts/iv-walls-replay.mjs --feed).
+ */
+export function rthLastBarMinutes(time) {
+  const out = new Map()
+  for (const t of time) {
+    if (!Number.isFinite(t)) continue
+    const m = etMinuteOfDay(t)
+    if (m < RTH_OPEN || m >= RTH_CLOSE) continue
+    const d = etDateKey(t)
+    if (!(out.get(d) >= m)) out.set(d, m)
+  }
+  return out
+}
+
 /** Daily closes ({ time: utc[], close: [] }) keyed by ET date. */
 export function dailyCloses(time, close) {
   const out = []
@@ -126,7 +149,8 @@ const daysBetween = (a, b) => (Date.parse(b) - Date.parse(a)) / 86400000
 /**
  * Walls for session `key`, or { skip } when the inputs can't give them. Like the backtest, a roll session gets
  * no walls, and a daily return is left out of σ_hist when it ends on a roll session or on the session just
- * before one. `rollSessions` (a Set of keys) replaces the calendar rule, e.g. with Databento's own roll days.
+ * before one. `rollSessions` (a Set of keys, or anything truthy with .has) replaces the calendar rule, e.g. with
+ * Databento's own roll days; an empty one (NO_ROLLS) switches it off for one contract's closes.
  */
 export function wallsFor(key, closes, vols, { hvDays = IV_WALL_DEFAULTS.hvDays, rollSessions = null } = {}) {
   const prior = closes.filter(x => x.d < key)

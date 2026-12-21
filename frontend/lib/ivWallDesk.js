@@ -4,11 +4,16 @@
  * (scripts/iv-wall-desk.mjs), so both always show the same levels.
  *
  * Walls and orders come from lib/ivWalls.js unchanged. On top of it:
+ *   * The closes are one quarterly contract's own bars (lib/deskContract.js: NQH27.CME etc., the next contract from
+ *     the Monday of expiry week), so there is no roll and no roll skip: the calendar rule is switched off. The
+ *     feed says which contract, and may skip the session or warn when its bars are not usable.
  *   * NQ prices go on the 0.25 tick grid like functions/ml/iv_wall_paper.py: entries away from the band, stops
  *     toward it, targets outward.
  *   * NAS100 (Hyperliquid xyz:XYZ100, which MFP's composite prices off) has no futures basis, so each NQ level is
  *     moved by the NQ − NAS100 gap at the 09:29 bar (before the open: the latest minute both feeds have). Checked
  *     on Apr–Nov 2026: the same trade on 158 of 162 sessions; the gap drifts ≤ ~10 pts on 90% of RTH minutes.
+ *     The gap must be measured on the closes' own contract: minute bars of another one would move every NAS100
+ *     level by the calendar spread (a few hundred points), so deskPlan drops the NAS100 levels on a mismatch.
  *   * Size: whole MNQ = floor(risk $ / (stop pts × $2)), plus one more contract when that one goes over the budget
  *     by at most MNQ_RISK_SLACK (10%: $455 still takes 1 MNQ up to a 250.25-pt stop); NAS100 units (1 unit = $1/pt)
  *     floored to 0.01, which never overshoots by more than a cent a point, so they get no slack.
@@ -16,6 +21,7 @@
 
 import { wallsFor, breakOrders, isHalfDay, etDateKey } from './ivWalls'
 import { etMinuteOfDay } from './backtest/time'
+import { NO_ROLLS } from './deskContract'
 
 export const NQ_TICK = 0.25
 export const MNQ_POINT_VALUE = 2
@@ -131,12 +137,27 @@ export function sizeFor(account, riskPts) {
 
 /**
  * Everything the desk shows for session `key`: walls, NQ and NAS100 orders, sizes and warnings.
- * `closes` / `vols` as lib/ivWalls.js takes them; `gap` from measureGap (null: no NAS100 levels).
+ * `closes` / `vols` as lib/ivWalls.js takes them; `gap` from measureGap (null: no NAS100 levels). `feed` is
+ * lib/deskContract.js chooseFeed's result without its closes (null: plain MNQ, no notes); `liveSymbol` the symbol
+ * the gap's NQ minute bars came from.
  */
-export function deskPlan({ key, closes, vols, accounts = DEFAULT_ACCOUNTS, gap = null }) {
-  const walls = wallsFor(key, closes, vols)
-  const plan = { key, halfDay: isHalfDay(key), walls, warnings: [], gap }
-  if (key > LAST_LISTED) plan.warnings.push(`The holiday list ends at ${LAST_LISTED}: extend NYSE_CLOSED in lib/ivWallDesk.js and iv_wall_paper.py.`)
+export function deskPlan({ key, closes, vols, accounts = DEFAULT_ACCOUNTS, gap = null, feed = null, liveSymbol = null }) {
+  const warnings = []
+  if (key > LAST_LISTED) warnings.push(`The holiday list ends at ${LAST_LISTED}: extend NYSE_CLOSED in lib/ivWallDesk.js and iv_wall_paper.py.`)
+  if (feed?.key && feed.key !== key) warnings.push(`The closes were loaded for session ${feed.key}, not ${key}: refresh.`)
+  warnings.push(...(feed?.warnings ?? []))
+  // Here, not in the callers: a gap measured on another contract than the closes' would move every NAS100 level
+  // by the calendar spread.
+  const otherSymbol = !!(feed?.symbol && liveSymbol && liveSymbol !== feed.symbol)
+  if (otherSymbol) {
+    gap = null
+    warnings.push(`The NQ minute bars are ${liveSymbol} but the closes are ${feed.symbol}: no NAS100 levels until both come from one symbol.`)
+  }
+  const base = { key, halfDay: isHalfDay(key), warnings, gap, micro: feed?.micro ?? 'MNQ', symbol: feed?.symbol ?? null, notes: feed?.notes ?? [] }
+  if (feed?.skip) return { ...base, walls: { date: key, skip: feed.skip }, skip: feed.skip }
+  // One contract's closes have no roll, so the calendar roll rule stays off.
+  const walls = wallsFor(key, closes, vols, { rollSessions: NO_ROLLS })
+  const plan = { ...base, walls }
   if (walls.skip) return { ...plan, skip: walls.skip }
   if (walls.volDate !== walls.pcDate) {
     plan.warnings.push(`VXN close is from ${walls.volDate}, the prior close from ${walls.pcDate}: the VXN close may not be posted yet. The walls could be off; check before trading.`)
@@ -151,7 +172,7 @@ export function deskPlan({ key, closes, vols, accounts = DEFAULT_ACCOUNTS, gap =
     nas = shiftOrders(nq, gap.gap)
     if (gap.locked) plan.warnings.push('NQ looks limit-locked before the open, so the NQ − NAS100 gap is wrong: skip the NAS100 levels or shift by hand.')
     if (gap.spread > 25) plan.warnings.push(`The NQ − NAS100 gap moved ${gap.spread} pts over its last 30 minutes: re-check it at 09:29.`)
-  } else if (accounts.some(a => a.market === 'NAS100')) {
+  } else if (!otherSymbol && accounts.some(a => a.market === 'NAS100')) {
     plan.warnings.push('No NAS100 levels: no minute shared by the NQ and NAS100 feeds.')
   }
   const sizes = accounts.map(a => ({ ...a, ...sizeFor(a, riskPts) }))
@@ -178,14 +199,16 @@ export function gapLabel(gap) {
 /** Plain-text plan, used as the email body. */
 export function planText(plan) {
   const out = [`IV-wall break, session ${plan.key}${plan.halfDay ? ' (HALF DAY: flat 12:55)' : ''}`, '']
+  const notes = plan.notes ?? []
   if (plan.skip) {
     out.push(`NO TRADE: ${plan.skip}`)
+    if (notes.length) out.push(...notes)
   } else {
     const w = plan.walls
     out.push(`Prior close ${f2(w.pc)} (${w.pcDate})   VXN ${f2(w.vol)} (${w.volDate})`)
     out.push(`Sigma ${f2(w.sigma)} = (implied ${f2(w.sigmaIv)} + 20d hist ${f2(w.sigmaHv)}) / 2`)
-    out.push(`NQ walls: upper ${f2(w.upper)}   lower ${f2(w.lower)}`, '')
-    out.push('NQ (Lucid, MNQ)', ...orderLines(plan.nq), '')
+    out.push(`NQ walls: upper ${f2(w.upper)}   lower ${f2(w.lower)}`, ...notes, '')
+    out.push(`NQ (Lucid, ${plan.micro ?? 'MNQ'})`, ...orderLines(plan.nq), '')
     if (plan.nas) out.push(`NAS100 (MFP), ${gapLabel(plan.gap)}`, ...orderLines(plan.nas), '')
     out.push(`Risk ${f2(plan.riskPts)} pts per trade`)
     for (const s of plan.sizes) {

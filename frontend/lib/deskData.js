@@ -1,13 +1,24 @@
 /**
- * Server-side inputs for the IV-wall desk (app/api/desk/route.js and scripts/iv-wall-desk.mjs): Yahoo bars read
- * directly, like functions/ml/iv_wall_paper.py, plus Hyperliquid's NAS100.
+ * Server-side inputs for the IV-wall desk (app/api/desk/route.js, scripts/iv-wall-desk.mjs, scripts/mfp-iv-wall.mjs):
+ * Yahoo bars read directly, like functions/ml/iv_wall_paper.py, plus Hyperliquid's NAS100.
+ *
+ * NQ comes from one quarterly contract's own bars (lib/deskContract.js: NQH27.CME etc.), not the continuous NQ=F,
+ * whose intraday bars switch contract at an unpredictable time in expiry week. NQ=F is still fetched, to cross-check
+ * the contract and to stand in for it outside roll week. The live minute bars use the same symbol as the closes
+ * (the caller passes it), so the NQ − NAS100 gap is measured on the contract the walls come from.
  *
  * Not the Spring backend: its NQ=F intraday bars stop at the 15:45 ET bar (checked 2026-12-13 on every session
  * from Nov 30), so its 16:00 RTH closes are wrong and so would be the walls.
  * Node only (no CORS from a browser); real market data, so local or private use only.
  */
 
-import { rthCloses, dailyCloses } from './ivWalls'
+import { rthCloses, dailyCloses, rthLastBarMinutes, rthCloseMinute } from './ivWalls'
+import { targetSession, isTradingDay } from './ivWallDesk'
+import { deskContract, chooseFeed } from './deskContract'
+
+// The bar length of the 1h bars the closes come from: a finished session's last RTH bar starts one bar before its
+// close (the 15:00 bar on a full day, the 12:00 bar on a half day). Earlier means the feed stopped inside RTH.
+const BAR_MINUTES = 60
 
 const YAHOO = 'https://query1.finance.yahoo.com/v8/finance/chart/'
 const HL = 'https://api.hyperliquid.xyz/info'
@@ -55,19 +66,45 @@ export async function nas100Bars(nowMs, hours = 6) {
 
 export const toBarList = c => c.time.map((t, i) => ({ time: t, high: c.high[i], low: c.low[i], close: c.close[i] }))
 
-/** RTH closes of NQ=F (from 1h bars) and daily ^VXN closes: the walls' inputs, which change once a day. */
-export async function dailyInputs() {
-  const [h, v] = await Promise.all([yahooBars('NQ=F', '3mo', '1h'), yahooBars('^VXN', '3mo', '1d')])
-  return { closes: rthCloses(h.time, h.close), vols: dailyCloses(v.time, v.close) }
+/**
+ * RTH closes (from 1h bars) and daily ^VXN closes: the walls' inputs, which change once a day. The closes are the
+ * desk contract's for the session to trade at `nowMs` (or NQ=F's, see chooseFeed). Returns { closes, vols, feed }
+ * with `feed` = chooseFeed's result without its closes; JSON-serialisable for /api/desk.
+ */
+export async function dailyInputs(nowMs = Date.now()) {
+  const key = targetSession(Math.floor(nowMs / 1000))
+  const contract = deskContract(key)
+  const [c, n, v] = await Promise.allSettled([
+    yahooBars(contract.symbol, '3mo', '1h'), yahooBars('NQ=F', '3mo', '1h'), yahooBars('^VXN', '3mo', '1d'),
+  ])
+  if (v.status === 'rejected') throw v.reason
+  const closesOf = r => (r.status === 'fulfilled' ? rthCloses(r.value.time, r.value.close) : null)
+  const errorOf = r => (r.status === 'rejected' ? r.reason?.message ?? String(r.reason) : undefined)
+  const incompleteOf = r => (r.status !== 'fulfilled' ? [] : [...rthLastBarMinutes(r.value.time)]
+    .filter(([d, m]) => d < key && m < rthCloseMinute(d) - BAR_MINUTES).map(([d]) => d))
+  const { closes, ...feed } = chooseFeed({
+    key, contract,
+    contractCloses: closesOf(c), contractError: errorOf(c), contractIncomplete: incompleteOf(c),
+    nqfCloses: closesOf(n), nqfError: errorOf(n), nqfIncomplete: incompleteOf(n),
+    // NYSE_CLOSED (lib/ivWallDesk.js) starts at 2026-11-26, which covers the 21-session lookback from 2026-12-21 on.
+    isTradingDay,
+  })
+  return { closes, vols: dailyCloses(v.value.time, v.value.close), feed }
 }
 
-/** Today's NQ=F 1m and 5m bars and NAS100 1m bars: the gap and the session status. Failed parts come back empty. */
-export async function liveInputs(nowMs = Date.now()) {
+/**
+ * Today's NQ 1m and 5m bars and NAS100 1m bars: the gap and the session status. The NQ bars are `symbol`'s (the
+ * daily feed's symbol; default the desk contract of the session to trade), never another symbol's as a fallback.
+ * Failed parts come back empty.
+ */
+export async function liveInputs(nowMs = Date.now(), symbol = null) {
+  const sym = symbol ?? deskContract(targetSession(Math.floor(nowMs / 1000))).symbol
   const [m1, m5, nas] = await Promise.allSettled([
-    yahooBars('NQ=F', '1d', '1m'), yahooBars('NQ=F', '5d', '5m'), nas100Bars(nowMs),
+    yahooBars(sym, '1d', '1m'), yahooBars(sym, '5d', '5m'), nas100Bars(nowMs),
   ])
   const empty = { time: [], open: [], high: [], low: [], close: [] }
   return {
+    symbol: sym,
     nq1m: m1.status === 'fulfilled' ? toBarList(m1.value) : [],
     bars5: m5.status === 'fulfilled' ? m5.value : empty,
     nas1m: nas.status === 'fulfilled' ? nas.value : [],

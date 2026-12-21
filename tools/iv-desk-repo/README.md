@@ -10,7 +10,11 @@ What it does, on weekdays:
 - ~09:25 ET: comments on it with the NQ − NAS100 gap re-measured just before the open.
 - Nothing on NYSE holidays (`NYSE_CLOSED` in `frontend/lib/ivWallDesk.js`).
 
-Tags: `pre-market`, `final`, `CHECK` (a warning, e.g. VXN not posted yet), `NO TRADE` (roll day etc.), `FAILED`.
+Tags: `pre-market`, `final`, `CHECK` (a warning, e.g. VXN not posted yet), `NO TRADE` (no levels today, e.g. the
+contract's bars are missing in roll week; there is no roll-day skip), `FAILED`.
+
+The issue names the micro contract month to trade (e.g. `MNQH27`): the levels come from that one contract's bars,
+which the desk switches to on the Monday of the third-Friday week.
 
 Setup:
 1. Create an empty private repo (e.g. `iv-desk`).
@@ -26,7 +30,9 @@ workflow by `workflow_dispatch` at 08:20 and 09:25 ET instead; give it app setti
 `IV_DESK_DISPATCH_TOKEN` (fine-grained token, this repo only, Actions: read and write). The cron lines stay as a
 fallback; an off-time scheduled run posts nothing.
 
-Data: Yahoo (NQ=F 1h for the 16:00 closes, ^VXN daily, NQ=F 1m) and Hyperliquid `xyz:XYZ100` 1m, read directly.
+Data: Yahoo (the desk contract's own 1h bars, e.g. NQH27.CME, for the 16:00 closes and its 1m bars for the 09:29
+gap; ^VXN daily; NQ=F only as a cross-check and as a fallback outside roll week) and Hyperliquid `xyz:XYZ100` 1m,
+read directly.
 Cost: about 90 short runs a month (half are the other daylight-saving slot and exit early), well inside the free
 2,000 private-repo Actions minutes.
 

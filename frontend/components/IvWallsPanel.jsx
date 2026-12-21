@@ -101,8 +101,10 @@ export default function IvWallsPanel({ result, symbol }) {
         </>
       )}
       <p className="iv-note">
-        Replays the backtest on the chart’s bars: decisions on every bar (backtest: 5-minute closes), Yahoo’s continuous
-        contract, no walls on the first session after a quarterly expiry, stop assumed first when stop and target share a bar.
+        Replays the backtest on the chart’s bars: decisions on every bar (backtest: 5-minute closes), stop assumed first
+        when stop and target share a bar. The chart still uses Yahoo’s continuous contract with a calendar roll rule (no
+        walls on the first session after a quarterly expiry), which can be off in expiry week; the desk uses one
+        contract’s own bars.
         Results are before costs (about 0.02R per trade on MNQ at 0.4σ).
       </p>
     </div>

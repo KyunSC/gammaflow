@@ -194,9 +194,11 @@ async function run(mfp) {
   const accounts = wantedAccounts(await mfp.accounts())
   const leverage = await leverageFor(mfp)
   say(`${mfp.env === 'test' ? 'sandbox' : 'LIVE'}, ${SEND ? 'sending orders' : 'dry run (no --send)'}, ${accounts.length} account(s), leverage ${leverage}x`)
+  // Daily first: the minute bars for the gap must be the closes' own symbol (one NQ contract, lib/deskContract.js).
   const loadInputs = async nowMs => {
-    const [{ closes, vols }, live] = await Promise.all([dailyInputs(), liveInputs(nowMs)])
-    return { closes, vols, nq1m: live.nq1m, nas1m: live.nas1m }
+    const { closes, vols, feed } = await dailyInputs(nowMs)
+    const live = await liveInputs(nowMs, feed.symbol)
+    return { closes, vols, feed, nq1m: live.nq1m, nas1m: live.nas1m, liveSymbol: live.symbol }
   }
   const out = await runIvWall({ mfp, nowMs: Date.now(), accounts, loadInputs, send: SEND, leverage, say, detail })
   say(`${out.phase} run for ${out.key} done, ${out.failures} failure(s), ${mfp.getCount} GETs used`)

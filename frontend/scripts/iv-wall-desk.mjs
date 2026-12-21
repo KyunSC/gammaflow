@@ -2,6 +2,8 @@
 // and runs this script): builds the session's NQ and NAS100 orders with lib/ivWallDesk.js from Yahoo and Hyperliquid
 // bars (lib/deskData.js) and writes them to files for the workflow's post step: key.txt (session date), tag.txt
 // (pre-market / final / CHECK / NO TRADE / FAILED) and body.md (the GitHub issue or comment text).
+// The closes are one NQ contract's own bars (lib/deskContract.js); the minute bars for the NAS100 gap are then read
+// for that same symbol, so the daily inputs load first.
 //
 // It never prints a level to stdout, only a one-line status, so a run log shows no levels wherever it runs.
 //
@@ -64,9 +66,11 @@ if (!kind) {
 }
 
 try {
-  const [{ closes, vols }, live] = await Promise.all([dailyInputs(), liveInputs(nowMs)])
+  const { closes, vols, feed } = await dailyInputs(nowMs)
+  // A skipped session needs no minute bars; otherwise they must be the closes' own symbol.
+  const live = feed.skip ? { symbol: null, nq1m: [], nas1m: [] } : await liveInputs(nowMs, feed.symbol)
   const gap = measureGap(live.nq1m, live.nas1m, key)
-  const plan = deskPlan({ key, closes, vols, accounts: accounts(), gap })
+  const plan = deskPlan({ key, closes, vols, accounts: accounts(), gap, feed, liveSymbol: live.symbol })
   const tag = plan.skip ? 'NO TRADE' : plan.warnings.length ? 'CHECK' : kind === 'early' ? 'pre-market' : 'final'
   let body = planText(plan)
   if (kind === 'early' && plan.nas) body += '\n\nThe NAS100 levels use the pre-market gap; the 09:25 ET run re-measures it.'

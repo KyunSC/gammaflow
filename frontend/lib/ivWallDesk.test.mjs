@@ -114,10 +114,75 @@ test('deskPlan builds both markets, sizes and the email text with point distance
   assert.match(text, /NAS100 \(MFP\), NQ − NAS100 gap 280\.00 pts/)
 })
 
-test('deskPlan warns on a stale VXN close and passes skips through', () => {
+test('deskPlan warns on a stale VXN close and no longer skips by calendar', () => {
   const p = deskPlan({ key: '2026-12-14', closes: history(), vols: [{ d: key(10), c: 22 }], accounts: [], gap: null })
   assert.ok(p.warnings.some(x => x.includes('VXN close is from 2026-12-10')))
-  const roll = deskPlan({ key: '2026-12-21', closes: [...history(), { d: key(18), c: 25000 }], vols, accounts: [] })
-  assert.equal(roll.skip, 'contract roll')
-  assert.match(planText(roll), /NO TRADE: contract roll/)
+  // The first session after the Dec 18 expiry: the calendar rule would skip it, the desk does not.
+  const after = deskPlan({ key: '2026-12-21', closes: [...history(), { d: key(18), c: 25000 }], vols: [...vols, { d: key(18), c: 22 }], accounts: [] })
+  assert.equal(after.skip, undefined)
+  assert.ok(after.nq.long.entry > 25000 && after.nq.short.entry < 25000)
+})
+
+// Invented one-contract feed (chooseFeed's shape without its closes).
+const feedFor = (k, extra = {}) => ({
+  key: k, symbol: 'NQH27.CME', micro: 'MNQH27', source: 'contract', skip: null, warnings: [],
+  notes: ['Bars: NQH27.CME, one contract (no roll skip).', 'NQ=F is on the same contract (2026-12-11 close).'], ...extra,
+})
+const ACCTS = [{ name: 'A', market: 'NQ', risk: 455 }, { name: 'B', market: 'NAS100', risk: 455 }]
+const gapOn = day => measureGap([bar(et(day, 9, 29), 26000)], [bar(et(day, 9, 29), 25720)], key(day))
+function historyTo18() {
+  const h = history()
+  let c = h.at(-1).c
+  for (const d of [14, 15, 16, 17, 18]) { c *= d % 2 ? 1.01 : 1 / 1.01; h.push({ d: key(d), c }) }
+  return h
+}
+
+test('deskPlan with a feed: walls and orders on the switch Monday and after the third Friday', () => {
+  const mon = deskPlan({ key: key(14), closes: history(), vols, accounts: ACCTS, gap: gapOn(14), feed: feedFor(key(14)), liveSymbol: 'NQH27.CME' })
+  assert.equal(mon.skip, undefined)
+  assert.ok(mon.nq && mon.nas)
+  assert.deepEqual(mon.warnings, [])
+  assert.equal(mon.micro, 'MNQH27')
+  assert.equal(mon.symbol, 'NQH27.CME')
+  const text = planText(mon)
+  assert.match(text, /NQ walls: upper [\d.]+ {3}lower [\d.]+\nBars: NQH27\.CME, one contract \(no roll skip\)\.\nNQ=F is on the same contract/)
+  assert.match(text, /NQ \(Lucid, MNQH27\)\nBUY STOP/)
+
+  const v = [...vols, { d: key(18), c: 22 }]
+  const mon21 = deskPlan({ key: key(21), closes: historyTo18(), vols: v, accounts: ACCTS, gap: gapOn(21), feed: feedFor(key(21)), liveSymbol: 'NQH27.CME' })
+  assert.equal(mon21.skip, undefined)
+  assert.equal(mon21.walls.pcDate, key(18))
+  assert.ok(mon21.nq && mon21.nas)
+  assert.deepEqual(mon21.warnings, [])
+})
+
+test('deskPlan passes a feed skip through, with its notes', () => {
+  const skip = 'no usable NQH27.CME bars from Yahoo (only 3 sessions), and NQ=F cannot be trusted in roll week'
+  const p = deskPlan({ key: key(14), closes: [], vols, accounts: ACCTS, gap: gapOn(14), feed: feedFor(key(14), { skip, notes: ['A note.'] }) })
+  assert.equal(p.skip, skip)
+  assert.deepEqual(p.walls, { date: key(14), skip })
+  assert.equal(p.nq, undefined)
+  const text = planText(p)
+  assert.match(text, new RegExp(`NO TRADE: ${skip.replace(/[().]/g, '\\$&')}\nA note\\.`))
+})
+
+test('deskPlan carries feed warnings and flags a stale feed key', () => {
+  const warn = 'Using NQ=F: NQH27.CME gave no usable bars (HTTP 404). For 20 sessions after a roll its 20-day volatility holds one cross-contract return, so the walls can be a few points off.'
+  const p = deskPlan({ key: key(14), closes: history(), vols, accounts: ACCTS, gap: gapOn(14),
+    feed: feedFor(key(14), { symbol: 'NQ=F', micro: 'MNQ', source: 'continuous', warnings: [warn], notes: ['Bars: NQ=F (continuous).'] }), liveSymbol: 'NQ=F' })
+  assert.deepEqual(p.warnings, [warn])
+  assert.ok(p.nas)
+  assert.match(planText(p), /Bars: NQ=F \(continuous\)\.[\s\S]*NQ \(Lucid, MNQ\)[\s\S]*WARNING: Using NQ=F/)
+
+  const stale = deskPlan({ key: key(14), closes: history(), vols, accounts: ACCTS, gap: gapOn(14), feed: feedFor(key(11)), liveSymbol: 'NQH27.CME' })
+  assert.deepEqual(stale.warnings, ['The closes were loaded for session 2026-12-11, not 2026-12-14: refresh.'])
+})
+
+test('deskPlan drops the NAS100 levels when the minute bars are another symbol than the closes', () => {
+  const p = deskPlan({ key: key(14), closes: history(), vols, accounts: ACCTS, gap: gapOn(14), feed: feedFor(key(14)), liveSymbol: 'NQ=F' })
+  assert.ok(p.nq)
+  assert.equal(p.nas, null)
+  assert.equal(p.gap, null)
+  assert.deepEqual(p.warnings, ['The NQ minute bars are NQ=F but the closes are NQH27.CME: no NAS100 levels until both come from one symbol.'])
+  assert.doesNotMatch(planText(p), /NAS100 \(MFP\)/)
 })

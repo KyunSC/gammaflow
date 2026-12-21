@@ -5,8 +5,18 @@ iv-walls-replay.mjs), so the journal records exactly what the chart's "IV Walls 
 
 Sources, per session:
   * databento: NQ.v.0 1m bars on disk (data/databento/fut-ohlcv-1m-cont/NQ), aggregated to 5m, roll sessions from
-    the instrument id (as the backtest). Used whenever the session is complete on disk.
-  * yahoo: NQ=F 5m bars from yfinance (last 60 days), calendar roll rule (as the chart).
+    the instrument id (as the backtest). Used whenever the session is complete on disk, except in roll week (below).
+  * yahoo: the desk contract's own 5m bars from yfinance (last 60 days), e.g. NQH27.CME, no roll rule. The contract
+    per session comes from frontend/lib/deskContract.js (the next quarterly contract from the Monday of the week of
+    the third Friday), the same one the desk and the MFP bot read, because Yahoo's NQ=F switches contract at a varying
+    time in expiry week (2026-12-14 at 11:30 ET, inside RTH). A session whose contract gave no bars stays unlogged
+    (Databento can fill it later); it is never logged from another contract or from NQ=F. Before 2026-12-21 this
+    source read NQ=F with the calendar roll rule: data/iv_wall/paper/data_notes.csv lists the rows that affected.
+  Roll week: under --source auto a session in the first 9 calendar days of its desk contract (since <= date <=
+  since + 8 days) comes from that contract's Yahoo bars, or stays unlogged, because NQ.v.0 rolls on volume (the
+  Wednesday of expiry week) and skips that session while the desk is on the new contract from Monday and trades every
+  session; only --source databento logs such a session from Databento. For about 20 sessions after a roll the
+  Databento rows leave two returns out of sigma_hist that the desk keeps, so their walls differ by a few points.
   VXN closes come from yfinance ^VXN, filled from the Cboe file on disk for dates Yahoo lacks.
 
 From 2026-11-12 the orders are live from 09:30 (ivWalls.js FIRST_ORDER; the frozen backtest pick was 09:35, the change
@@ -100,15 +110,32 @@ def databento_bars(lo: date):
     return b, rolls, last
 
 
-def yahoo_bars():
+def yahoo_bars(symbol: str):
+    """60 days of 5m bars for one Yahoo symbol. The empty roll list means no roll rule: one contract has no roll
+    (for NQ=F, used only as a fallback, the caller warns instead)."""
     import yfinance as yf
-    h = yf.Ticker("NQ=F").history(period="60d", interval="5m", auto_adjust=False)
+    # prepost=True: without it yfinance drops the 13:00 bar of an NYSE half day, and ivWalls.js then takes the
+    # day for a CME holiday session and leaves it out (2026-11-27 was logged that way, see data_notes.csv).
+    # Checked 2026-12-21 on NQH27.CME: that bar is the only difference in 60 days.
+    h = yf.Ticker(symbol).history(period="60d", interval="5m", auto_adjust=False, prepost=True)
     if h.empty:
         return None
     h = h.rename(columns=str.lower)[["open", "high", "low", "close"]].dropna()
+    if h.empty:
+        return None
     h.index = epoch_s(h.index)
     last = datetime.fromtimestamp(int(h.index[-1]) + 300, ET)
-    return h, None, last
+    return h, [], last
+
+
+def desk_contracts(keys: list[str]) -> dict:
+    """The desk's contract per ET session, from frontend/lib/deskContract.js (the rule lives only there):
+    {key: {symbol, code, micro, expiry, switchDate, since, inRollWindow}}."""
+    if not keys:
+        return {}
+    out = subprocess.run(["node", str(REPLAY), "--contract", *keys], cwd=REPLAY.parent.parent, check=True,
+                         capture_output=True, text=True).stdout
+    return json.loads(out)
 
 
 def vxn_closes() -> list[dict]:
@@ -184,32 +211,64 @@ def main(risk_usd: float, source: str) -> None:
     done = {r["date"] for r in read_csv(s_path)}
     now = datetime.now(ET)
     vols = vxn_closes()
-    results = {}  # source -> (sessions by date, signals by date, last bar end)
-    loaders = {"databento": lambda: databento_bars(START - timedelta(days=WARMUP_DAYS)), "yahoo": yahoo_bars}
-    for name in (["databento", "yahoo"] if source == "auto" else [source]):
+    # Candidate sessions: weekdays after the last logged date (or from START) through today.
+    d0 = date.fromisoformat(max(done)) + timedelta(days=1) if done else START
+    dates = [(d0 + timedelta(days=i)).isoformat() for i in range((now.date() - d0).days + 1)
+             if (d0 + timedelta(days=i)).weekday() < 5]
+
+    def load(label: str, fn):
+        """(sessions by date, signals by date, last bar end), or None when the bars failed or are empty."""
         try:
-            got = loaders[name]()
+            got = fn()
         except Exception as e:
-            print(f"warning: {name} bars failed ({e})")
-            continue
+            print(f"warning: {label} bars failed ({e})")
+            return None
         if got is None:
-            continue
+            print(f"warning: {label} gave no bars")
+            return None
         bars, rolls, last = got
         res = replay(bars, rolls, vols)
         sig = {}
         for s in res["signals"]:
             sig.setdefault(s["date"], []).append(s)
-        results[name] = ({w["date"]: w for w in res["sessions"]}, sig, last)
-        print(f"{name}: bars to {last:%Y-%m-%d %H:%M} ET, {len(res['sessions'])} sessions")
+        print(f"{label}: bars to {last:%Y-%m-%d %H:%M} ET, {len(res['sessions'])} sessions")
+        return {w["date"]: w for w in res["sessions"]}, sig, last
+
+    db = None
+    if source in ("auto", "databento"):
+        db = load("databento", lambda: databento_bars(START - timedelta(days=WARMUP_DAYS)))
+    contracts = desk_contracts(dates) if source in ("auto", "yahoo") else {}
+    yh = {}  # contract symbol -> load() result or None; one bar set per contract, never NQ=F
+    for sym in sorted({c["symbol"] for c in contracts.values()}):
+        yh[sym] = load(f"yahoo {sym}", lambda sym=sym: yahoo_bars(sym))
     logged_at = now.isoformat(timespec="seconds")
     s_rows, t_rows = [], []
-    dates = sorted({d for sess, _, _ in results.values() for d in sess if d >= START.isoformat() and d not in done})
     for d in dates:
-        pick = next((n for n in ("databento", "yahoo") if n in results and d in results[n][0]
-                     and finished(d, results[n][2], now)), None)
-        if pick is None:
+        got = None
+        # The first 9 days of a desk contract: NQ.v.0 is still on the old contract and skips its own roll session.
+        since = contracts[d]["since"] if d in contracts else None
+        new_contract = since is not None and since <= d <= (date.fromisoformat(since) + timedelta(days=8)).isoformat()
+        if source == "auto" and new_contract:
+            sym = contracts[d]["symbol"]
+            have = yh.get(sym) is not None and d in yh[sym][0]
+            if have and finished(d, yh[sym][2], now):
+                pick, got = "yahoo", yh[sym]
+            elif not have and (yh.get(sym) is None or d < f"{yh[sym][2]:%Y-%m-%d}"):
+                print(f"{d}: not logged, no {sym} bars from Yahoo (roll week: the desk's contract; "
+                      "--source databento logs it from NQ.v.0)")
+                continue
+        elif db and d in db[0] and finished(d, db[2], now):
+            pick, got = "databento", db
+        elif d in contracts:
+            sym = contracts[d]["symbol"]
+            if yh.get(sym) is None:
+                print(f"{d}: not logged, no {sym} bars from Yahoo (fill it later from Databento)")
+                continue
+            if d in yh[sym][0] and finished(d, yh[sym][2], now):
+                pick, got = "yahoo", yh[sym]
+        if got is None:
             continue
-        w, trades = results[pick][0][d], results[pick][1].get(d, [])
+        w, trades = got[0][d], got[1].get(d, [])
         if not w.get("skip") and "openedOutside" not in w:
             continue  # bars for that date but no RTH (CME holiday trading hours)
         rows = [trade_row(s, pick, risk_usd) for s in trades]
@@ -282,29 +341,84 @@ def write_orders(path: Path, key: str, half_day: bool, reason: str = "", levels:
     print(f"  wrote {path} ({'TRADABLE' if tradable else 'NOT tradable: ' + reason})")
 
 
+def choose_feed(key: str, contract: dict | None, contract_error: str | None, nqf: dict | None,
+                nqf_error: str | None) -> dict:
+    """The desk's feed choice (frontend/lib/deskContract.js chooseFeed via iv-walls-replay.mjs --feed: missing
+    sessions, bars that stop early, roll week) for 5m bars {time, close}: the feed without closes, or {error}."""
+    inp = {"key": key, "contract": contract, "contractError": contract_error, "nqf": nqf, "nqfError": nqf_error,
+           "barMinutes": 5}
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+        json.dump(inp, f)
+    try:
+        out = subprocess.run(["node", str(REPLAY), "--feed", f.name], cwd=REPLAY.parent.parent, check=True,
+                             capture_output=True, text=True).stdout
+    finally:
+        Path(f.name).unlink(missing_ok=True)
+    return json.loads(out)
+
+
 def today(risk_usd: float, export: Path | None = None) -> None:
     """Walls and orders for the current (or next) session from Yahoo bars, plus its status if RTH has started."""
     now = datetime.now(ET)
     key = target_session(now).isoformat()
-    got = yahoo_bars()
-    if got is None:
-        raise SystemExit("no NQ=F bars from Yahoo")
-    bars, _, last = got
-    res = replay(bars, None, vxn_closes(), targets=[key])
+    c = desk_contracts([key])[key]
+    vols = vxn_closes()
+
+    def half_day() -> bool:
+        # No bars needed: ivWalls.js still says whether it is a half day.
+        empty = pd.DataFrame(columns=["open", "high", "low", "close"])
+        return bool(replay(empty, [], vols, targets=[key])["targets"][key]["halfDay"])
+
+    def load(symbol: str):
+        """(5m bars, last bar end, None) or (None, None, error text; chooseFeed names the symbol)."""
+        try:
+            got = yahoo_bars(symbol)
+        except Exception as e:
+            return None, None, f"5m bars failed ({e})"
+        if got is None:
+            return None, None, "no 5m bars"
+        return got[0], got[2], None
+
+    cb, c_last, c_err = load(c["symbol"])
+    nb, n_last, n_err = load("NQ=F")
+    cols = lambda b: None if b is None else {"time": [int(x) for x in b.index], "close": b["close"].tolist()}
+    feed = choose_feed(key, cols(cb), c_err, cols(nb), n_err)
+    if "error" in feed:
+        reason = feed["error"]
+        if export:
+            write_orders(export, key, half_day(), reason=reason)
+        raise SystemExit(reason)
+    head = f"NQ IV-wall break for {key} on {feed['symbol']} (micro {feed['micro']}"
+    if feed.get("skip"):
+        print(head + ")")
+        for x in feed.get("notes", []):
+            print(f"  {x}")
+        print(f"  NO TRADE: {feed['skip']}")
+        if export:
+            write_orders(export, key, half_day(), reason=feed["skip"])
+        for x in feed.get("warnings", []):
+            print(f"  WARNING: {x}")
+        return
+    bars, last = (cb, c_last) if feed["source"] == "contract" else (nb, n_last)
+    res = replay(bars, [], vols, targets=[key])   # [] = no calendar roll rule
+    warn = list(feed.get("warnings", []))
     t = res["targets"][key]
     w = t["walls"]
-    print(f"NQ IV-wall break for {key} (Yahoo bars to {last:%Y-%m-%d %H:%M} ET)")
+    print(f"{head}, Yahoo bars to {last:%Y-%m-%d %H:%M} ET)")
+    for x in feed.get("notes", []):
+        print(f"  {x}")
     if w.get("skip"):
         print(f"  NO TRADE: {w['skip']}")
         if export:
             write_orders(export, key, bool(t.get("halfDay")), reason=w["skip"])
+        for x in warn:
+            print(f"  WARNING: {x}")
         return
     rp = 0.4 * w["sigma"]
     mnq = int(risk_usd // (rp * POINT_VALUE))
     print(f"  prior close {w['pc']:.2f} ({w['pcDate']})  VXN {w['vol']:.2f} ({w['volDate']})")
     print(f"  sigma {w['sigma']:.1f} = (implied {w['sigmaIv']:.1f} + 20d hist {w['sigmaHv']:.1f}) / 2")
     print(f"  walls: upper {w['upper']:.2f}   lower {w['lower']:.2f}")
-    warn = []
     if w["volDate"] != w["pcDate"]:
         warn.append(f"VXN close is from {w['volDate']}, not the prior session {w['pcDate']}: Yahoo may not have posted "
                     "it yet. Rerun later, or check the Cboe VXN close and recompute.")
