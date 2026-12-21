@@ -582,14 +582,26 @@ class SyntheticCryptoTests {
         TickerData tick = controller.getLiveMarketData("btc-usd").getTickers().get(0);
         assertEquals(btc.getPrice(), tick.getPrice());
         assertEquals(Boolean.TRUE, tick.getSimulated());
+        // With the time the price was read at, so the chart can tell it belongs to the last bar.
+        assertEquals(clock.seconds, tick.getAsOf());
+        assertEquals(clock.seconds, btc.getAsOf());
+        assertNull(nq.getAsOf());
         verify(yahoo, never()).getLivePrice(eq("BTC-USD"));
         verify(yahoo, never()).getLivePrice(eq("btc-usd"));
         verify(marketDb, never()).findFirstBySymbolOrderByTimestampDesc("BTC-USD");
 
-        // With a key the card and the tick are exactly what they were: Yahoo's.
+        // With a key the card and the tick are LSE's or absent: never simulated, and never Yahoo's
+        // BTC-USD, which is a different instrument from the Tether candles on the chart.
         when(lse.isEnabled()).thenReturn(true);
         when(yahoo.getLivePrice("BTC-USD")).thenReturn(liveResponse);
-        assertNull(market.getMarketData(List.of("BTC-USD")).getTickers().get(0).getSimulated());
-        assertSame(liveResponse, controller.getLiveMarketData("BTC-USD"));
+        var real = new MarketDataService(marketDb, yahoo, synthetic, lse);
+        TickerData card = real.getMarketData(List.of("BTC-USD")).getTickers().get(0);
+        assertNull(card.getSimulated());
+        assertNull(card.getPrice()); // no tick from the stream yet
+        TickerData realTick = new MarketDataController(real, yahoo).getLiveMarketData("BTC-USD").getTickers().get(0);
+        assertNull(realTick.getSimulated());
+        assertNull(realTick.getPrice());
+        assertNull(realTick.getAsOf());
+        verify(yahoo, never()).getLivePrice(eq("BTC-USD"));
     }
 }

@@ -43,6 +43,15 @@ export function cleanSymbol(raw) {
 
 export const nowSeconds = () => Date.now() / 1000
 
+/**
+ * A crypto quote carries the time of its price (`asOf`, UTC epoch seconds), as the
+ * backend's does: the chart paints a crypto tick only onto the bar whose bucket
+ * holds it (lib/liveTick.js). Other symbols' quotes are returned untouched.
+ */
+export function withTickTime(ticker, now) {
+  return /-USD$/.test(ticker.symbol) && ticker.price != null ? { ...ticker, asOf: Math.floor(now) } : ticker
+}
+
 // --- research catalog ------------------------------------------------------------
 
 export const RESEARCH_SYMBOLS = ['QQQ', 'SPY']

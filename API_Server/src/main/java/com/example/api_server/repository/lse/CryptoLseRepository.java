@@ -75,8 +75,17 @@ import tools.jackson.databind.json.JsonMapper;
 @Component
 public class CryptoLseRepository {
 
-    /** One bar; {@code t} is the UTC epoch second of the bar start. Volume is in coins, so fractional. */
-    public record Bar(long t, double open, double high, double low, double close, double volume) {}
+    /**
+     * One bar; {@code t} is the UTC epoch second of the bar start. Volume is in coins, so fractional.
+     * {@code live} marks a bar built (wholly or partly) from the live tick stream instead of the REST
+     * export: its volume is 0 (tick volume has no documented unit) and it is replaced by the REST
+     * bar as soon as the export has one for that time.
+     */
+    public record Bar(long t, double open, double high, double low, double close, double volume, boolean live) {
+        public Bar(long t, double open, double high, double low, double close, double volume) {
+            this(t, open, high, low, close, volume, false);
+        }
+    }
 
     /**
      * What is held for a series from a cutoff on. {@code version} is null when nothing can be said
@@ -150,6 +159,9 @@ public class CryptoLseRepository {
     /** Immutable state of a series; replaced whole, so readers never see a half-merged list. */
     private record Held(List<Bar> bars, long coveredFrom, long version, long refreshedAtMillis) {}
 
+    /** The last export sent for a series, for the status page. {@code rows} is -1 until a file is parsed. */
+    private record Attempt(long atMillis, long from, long to, int status, String code, int rows) {}
+
     private static final class Entry {
         final String pair;
         final String interval;
@@ -165,6 +177,14 @@ public class CryptoLseRepository {
         CompletableFuture<Void> inflight;
         /** Guarded by this: earliest cutoff a waiting caller needs, MAX_VALUE when none. */
         long wantedFrom = Long.MAX_VALUE;
+        volatile Attempt attempt;
+        /**
+         * Guarded by this: the version last handed out for REST bars plus live bars on top, and
+         * what it described. Only used while a live stream is attached.
+         */
+        Long servedVersion;
+        long servedRest;
+        List<Bar> servedLive = List.of();
 
         Entry(String pair, String interval) {
             this.pair = pair;
@@ -197,12 +217,18 @@ public class CryptoLseRepository {
     private final AtomicLong lastAuthWarnMillis = new AtomicLong(Long.MIN_VALUE);
     private final AtomicLong lastRateWarnMillis = new AtomicLong(Long.MIN_VALUE);
     private final AtomicLong lastSweepMillis = new AtomicLong();
+    /** Live ticks from the same vendor, merged on top of the REST bars; null when there is none. */
+    private final CryptoLseStream stream;
+    private final Object probeLock = new Object();
+    private long lastProbeMillis = Long.MIN_VALUE;
+    private Map<String, Object> lastProbe;
 
     @Autowired
     public CryptoLseRepository(@Value("${crypto.lse.api-key:}") String apiKey,
                                @Value("${crypto.lse.base-url:" + DEFAULT_BASE_URL + "}") String baseUrl,
-                               @Value("${crypto.lse.symbols:" + DEFAULT_SYMBOLS + "}") String symbols) {
-        this(apiKey, baseUrl, symbols, Clock.systemUTC(), REQUEST_TIMEOUT, TOP_UP_WAIT, MAX_BODY_BYTES);
+                               @Value("${crypto.lse.symbols:" + DEFAULT_SYMBOLS + "}") String symbols,
+                               CryptoLseStream stream) {
+        this(apiKey, baseUrl, symbols, Clock.systemUTC(), REQUEST_TIMEOUT, TOP_UP_WAIT, MAX_BODY_BYTES, stream);
     }
 
     public CryptoLseRepository(String apiKey, String baseUrl, Clock clock) {
@@ -221,6 +247,17 @@ public class CryptoLseRepository {
      */
     public CryptoLseRepository(String apiKey, String baseUrl, String symbols, Clock clock,
                                Duration requestTimeout, Duration topUpWait, int maxBodyBytes) {
+        this(apiKey, baseUrl, symbols, clock, requestTimeout, topUpWait, maxBodyBytes, null);
+    }
+
+    /**
+     * As above, with the live tick stream whose bars go on top of the REST ones ({@code null}:
+     * REST only). A stream is only ever used by an enabled repository: without a usable key or
+     * base URL it is switched off here for good.
+     */
+    public CryptoLseRepository(String apiKey, String baseUrl, String symbols, Clock clock,
+                               Duration requestTimeout, Duration topUpWait, int maxBodyBytes,
+                               CryptoLseStream stream) {
         this.symbols = parseSymbols(symbols);
         String k = apiKey == null ? "" : apiKey.trim();
         String url = baseUrl == null || baseUrl.isBlank() ? DEFAULT_BASE_URL : baseUrl.trim().replaceAll("/+$", "");
@@ -239,6 +276,8 @@ public class CryptoLseRepository {
         this.requestTimeout = requestTimeout;
         this.topUpWait = topUpWait;
         this.maxBodyBytes = maxBodyBytes;
+        this.stream = stream;
+        if (stream != null && k.isEmpty()) stream.switchOff("rest-off");
     }
 
     @PreDestroy
@@ -271,6 +310,8 @@ public class CryptoLseRepository {
 
         long nowMillis = clock.millis();
         long from = clampFrom(interval, fromEpochSeconds, nowMillis / 1000);
+        // Every crypto read keeps the live stream awake (and opens it the first time). Never blocks.
+        if (stream != null) stream.touch(pair);
         sweep(nowMillis);
         Entry entry = entries.computeIfAbsent(pair + "/" + interval, k -> new Entry(pair, interval));
         entry.lastReadMillis = nowMillis;
@@ -294,7 +335,182 @@ public class CryptoLseRepository {
         }
         Held held = entry.held;
         if (held == null || from < held.coveredFrom()) throw new MarketDataException(UNAVAILABLE, 503);
-        return new Series(tail(held.bars(), from), held.version());
+        return withLive(entry, held, from);
+    }
+
+    // ------------------------------------------------------------- live bars
+
+    /**
+     * The newest tick of a symbol from the live stream (its own time, not ours), or null: no
+     * stream, not an allowlisted pair, or nothing received yet. Counts as a crypto request, so it
+     * wakes the stream; {@code waitMillis} > 0 waits that long for the first tick of a connection
+     * that is only just coming up.
+     */
+    public CryptoLseStream.Tick liveTick(String symbol, long waitMillis) {
+        String pair = pair(symbol);
+        if (!isEnabled() || stream == null || pair == null || !symbols.contains(normalize(symbol))) return null;
+        stream.touch(pair);
+        return waitMillis > 0 ? stream.awaitTick(pair, waitMillis) : stream.lastTick(pair);
+    }
+
+    private final Set<String> warmingDaily = ConcurrentHashMap.newKeySet();
+
+    /**
+     * The close of the REST daily bar of the UTC day before {@code epochSeconds}, when the daily
+     * series is held and has that bar; else null. Never waits for LSE: the daily series is loaded
+     * or topped up in the background, so a later call can answer.
+     */
+    public Double previousDailyClose(String symbol, long epochSeconds) {
+        String pair = pair(symbol);
+        if (!isEnabled() || pair == null || !symbols.contains(normalize(symbol))) return null;
+        if (warmingDaily.add(pair)) {
+            try {
+                CompletableFuture.runAsync(() -> {
+                    try {
+                        read(symbol, "1d", epochSeconds - 5 * 86_400);
+                    } catch (RuntimeException unavailable) {
+                        // logged where it happened; the next call tries again
+                    } finally {
+                        warmingDaily.remove(pair);
+                    }
+                });
+            } catch (RuntimeException rejected) {
+                warmingDaily.remove(pair);
+            }
+        }
+        Entry entry = entries.get(pair + "/1d");
+        Held held = entry == null ? null : entry.held;
+        if (held == null) return null;
+        Bar previous = at(held.bars(), Math.floorDiv(epochSeconds, 86_400L) * 86_400L - 86_400);
+        return previous == null ? null : previous.close();
+    }
+
+    /**
+     * The held REST bars from {@code from} on with the live-built bars on top, and the version of
+     * that combination. Rules:
+     * <ul>
+     *   <li>REST wins wherever it has a bar: live bars are only added for times strictly after
+     *       the REST series' last bar start, and disappear when the export catches up.</li>
+     *   <li>Nothing is invented. A time with neither a REST bar nor ticks has no bar, so a REST
+     *       series that ends a day ago followed by a stream that began ten minutes ago has that
+     *       hole in it.</li>
+     *   <li>1m: the live minutes that were streamed from their first second, and without a
+     *       disconnect unless the minute is still the newest one.</li>
+     *   <li>5m/1h/1d: a bucket after the REST series is added only when it is exact, see
+     *       {@link #foldLive}.</li>
+     *   <li>The version changes whenever the REST bars or the live bars on top change, so a
+     *       /since poll sees the developing candle move.</li>
+     * </ul>
+     */
+    private Series withLive(Entry entry, Held held, long from) {
+        if (stream == null || !stream.isOn()) return new Series(tail(held.bars(), from), held.version());
+        List<Bar> live = liveTail(entry, held);
+        long version;
+        synchronized (entry) {
+            if (entry.servedVersion == null || entry.servedRest != held.version() || !live.equals(entry.servedLive)) {
+                // With no live bars this is the REST version itself, as without a stream.
+                long base = Math.max(held.version(), live.isEmpty() ? 0 : clock.millis() / 1000);
+                entry.servedVersion = entry.servedVersion == null ? base : Math.max(entry.servedVersion + 1, base);
+                entry.servedRest = held.version();
+                entry.servedLive = live;
+            }
+            version = entry.servedVersion;
+        }
+        List<Bar> rest = tail(held.bars(), from);
+        if (live.isEmpty()) return new Series(rest, version);
+        List<Bar> merged = new ArrayList<>(rest.size() + live.size());
+        merged.addAll(rest);
+        for (Bar bar : live) {
+            if (bar.t() >= from) merged.add(bar);
+        }
+        return new Series(merged, version);
+    }
+
+    /** The live-built bars of this series that go after its REST bars; ascending, possibly empty. */
+    private List<Bar> liveTail(Entry entry, Held held) {
+        List<CryptoLseStream.Minute> minutes = stream.minutes(entry.pair).minutes();
+        if (minutes.isEmpty()) return List.of();
+        List<Bar> rest = held.bars();
+        long restLast = rest.isEmpty() ? Long.MIN_VALUE : rest.get(rest.size() - 1).t();
+        if ("1m".equals(entry.interval)) {
+            List<Bar> out = new ArrayList<>();
+            long newest = minutes.get(minutes.size() - 1).t();
+            for (CryptoLseStream.Minute m : minutes) {
+                // A minute joined part-way through has no true open: it is not a bar. Nor is one
+                // the connection dropped out of, once a later minute exists: its high, low and
+                // close are those of the moment the stream stopped. While it is still the newest
+                // minute it is shown, as any forming bar is.
+                if (m.t() > restLast && m.fromStart() && (m.unbroken() || m.t() == newest)) {
+                    out.add(new Bar(m.t(), m.open(), m.high(), m.low(), m.close(), 0, true));
+                }
+            }
+            return out;
+        }
+        Entry minuteEntry = entries.get(entry.pair + "/1m");
+        Held minuteHeld = minuteEntry == null ? null : minuteEntry.held;
+        return foldLive(minutes, minuteHeld == null ? List.of() : minuteHeld.bars(), restLast, widthSeconds(entry.interval));
+    }
+
+    /**
+     * Coarse bars ({@code width} seconds) built from one-minute bars, for buckets that start after
+     * {@code restLast} (the last bar the coarse REST series has) and contain at least one live
+     * minute. A bucket is built only when it is exact: every minute from its start to its end is
+     * there, where the end is the bucket's last minute, or the newest live minute for the bucket
+     * still forming. A minute is taken from the REST 1m series when that series has moved past it
+     * (so the bar is final), otherwise from a live minute that was streamed whole. One missing
+     * minute and the bucket is left out; later buckets are judged on their own. Volume is 0.
+     */
+    public static List<Bar> foldLive(List<CryptoLseStream.Minute> minutes, List<Bar> restMinutes, long restLast, long width) {
+        if (minutes.isEmpty()) return List.of();
+        java.util.HashMap<Long, CryptoLseStream.Minute> whole = new java.util.HashMap<>();
+        java.util.TreeSet<Long> buckets = new java.util.TreeSet<>();
+        for (CryptoLseStream.Minute m : minutes) {
+            if (!m.whole()) continue;
+            whole.put(m.t(), m);
+            long bucket = Math.floorDiv(m.t(), width) * width;
+            if (bucket > restLast) buckets.add(bucket);
+        }
+        if (buckets.isEmpty()) return List.of();
+        long newest = minutes.get(minutes.size() - 1).t();
+        long restMinuteLast = restMinutes.isEmpty() ? Long.MIN_VALUE : restMinutes.get(restMinutes.size() - 1).t();
+        List<Bar> out = new ArrayList<>(buckets.size());
+        for (long bucket : buckets) {
+            long end = newest >= bucket && newest < bucket + width ? newest : bucket + width - 60;
+            double open = 0, high = Double.NEGATIVE_INFINITY, low = Double.POSITIVE_INFINITY, close = 0;
+            boolean exact = true;
+            for (long t = bucket; t <= end; t += 60) {
+                double o, h, l, c;
+                Bar stored = t < restMinuteLast ? at(restMinutes, t) : null;
+                if (stored != null) {
+                    o = stored.open();
+                    h = stored.high();
+                    l = stored.low();
+                    c = stored.close();
+                } else {
+                    CryptoLseStream.Minute m = whole.get(t);
+                    if (m == null) {
+                        exact = false;
+                        break;
+                    }
+                    o = m.open();
+                    h = m.high();
+                    l = m.low();
+                    c = m.close();
+                }
+                if (t == bucket) open = o;
+                high = Math.max(high, h);
+                low = Math.min(low, l);
+                close = c;
+            }
+            if (exact) out.add(new Bar(bucket, open, high, low, close, 0, true));
+        }
+        return out;
+    }
+
+    /** The bar starting exactly at {@code t}, or null. */
+    private static Bar at(List<Bar> bars, long t) {
+        List<Bar> from = tail(bars, t);
+        return !from.isEmpty() && from.get(0).t() == t ? from.get(0) : null;
     }
 
     /**
@@ -577,6 +793,285 @@ public class CryptoLseRepository {
         }
     }
 
+    // ---------------------------------------------------------------- status
+
+    /** One probe makes four LSE calls; this spacing keeps it to one call a minute on average. */
+    static final long PROBE_EVERY_MILLIS = 4 * 60_000;
+
+    private static String iso(long epochSeconds) {
+        return Instant.ofEpochSecond(epochSeconds).toString();
+    }
+
+    /**
+     * What is held and what was last asked of LSE, per series, plus the live stream's state. For
+     * {@code /api/historical/crypto-status}. Carries no key and no server message text.
+     */
+    public Map<String, Object> status() {
+        long nowMillis = clock.millis();
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("now", Instant.ofEpochMilli(nowMillis).toString());
+        out.put("enabled", isEnabled());
+        out.put("symbols", new java.util.TreeSet<>(symbols));
+        int calls;
+        synchronized (recentCalls) {
+            while (!recentCalls.isEmpty() && nowMillis - recentCalls.peekFirst() >= 60_000) recentCalls.pollFirst();
+            calls = recentCalls.size();
+        }
+        out.put("restCallsLastMinute", calls);
+        out.put("restCallBudgetPerMinute", CALLS_PER_MINUTE);
+        long backoff = backoffUntilMillis.get();
+        out.put("restBackoffUntil", backoff > nowMillis ? Instant.ofEpochMilli(backoff).toString() : null);
+
+        List<Map<String, Object>> series = new ArrayList<>();
+        for (String name : new java.util.TreeSet<>(entries.keySet())) {
+            Entry entry = entries.get(name);
+            if (entry == null) continue;
+            Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("pair", entry.pair);
+            row.put("interval", entry.interval);
+            Held held = entry.held;
+            if (held == null) {
+                row.put("held", false);
+            } else {
+                List<Bar> bars = held.bars();
+                row.put("bars", bars.size());
+                row.put("firstBar", bars.isEmpty() ? null : iso(bars.get(0).t()));
+                row.put("lastBar", bars.isEmpty() ? null : iso(bars.get(bars.size() - 1).t()));
+                row.put("lastBarAgeSeconds", bars.isEmpty() ? null : nowMillis / 1000 - bars.get(bars.size() - 1).t());
+                row.put("coveredFrom", iso(held.coveredFrom()));
+                row.put("refreshedAt", Instant.ofEpochMilli(held.refreshedAtMillis()).toString());
+                row.put("restVersion", held.version());
+                if (stream != null && stream.isOn()) {
+                    List<Bar> live = liveTail(entry, held);
+                    row.put("liveBarsOnTop", live.size());
+                    row.put("firstLiveBar", live.isEmpty() ? null : iso(live.get(0).t()));
+                    row.put("lastLiveBar", live.isEmpty() ? null : iso(live.get(live.size() - 1).t()));
+                    if ("1m".equals(entry.interval)) row.put("liveVsRestSameMinute", sameMinutes(entry.pair, bars));
+                }
+            }
+            row.put("refreshWindowSeconds", refreshWindow(entry.interval).toSeconds());
+            row.put("lastReadAt", Instant.ofEpochMilli(entry.lastReadMillis).toString());
+            row.put("retryAt", entry.retryAtMillis > nowMillis ? Instant.ofEpochMilli(entry.retryAtMillis).toString() : null);
+            row.put("historyFloor", entry.floorSeconds == 0 ? null : iso(entry.floorSeconds));
+            row.put("lastExport", describe(entry.attempt));
+            series.add(row);
+        }
+        out.put("series", series);
+        out.put("stream", stream == null ? Map.of("state", "off", "offReason", "not-attached") : stream.status());
+        return out;
+    }
+
+    private static Map<String, Object> describe(Attempt attempt) {
+        if (attempt == null) return null;
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("at", Instant.ofEpochMilli(attempt.atMillis()).toString());
+        out.put("from", stamp(attempt.from()));
+        out.put("to", stamp(attempt.to()));
+        out.put("httpStatus", attempt.status() == 0 ? null : attempt.status());
+        out.put("code", attempt.code());
+        out.put("rows", attempt.rows() < 0 ? null : attempt.rows());
+        return out;
+    }
+
+    /**
+     * The newest minutes that have both a final REST candle and a whole live minute, side by side:
+     * prices (is the stream's symbol the same instrument as the export's?) and the candle's volume
+     * beside the raw tick volumes of that minute (what does tick volume mean?). Observation only;
+     * it can only fill once the export has caught up with minutes the stream was connected for.
+     */
+    private List<Map<String, Object>> sameMinutes(String pair, List<Bar> restMinutes) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (restMinutes.size() < 2) return out;
+        Map<Long, double[]> ticks = stream.tickVolumeByMinute(pair);
+        long lastFinal = restMinutes.get(restMinutes.size() - 1).t();
+        List<Long> shared = new ArrayList<>();
+        for (long t : ticks.keySet()) {
+            if (t < lastFinal && at(restMinutes, t) != null) shared.add(t);
+        }
+        for (long t : shared.subList(Math.max(0, shared.size() - 5), shared.size())) {
+            Bar rest = at(restMinutes, t);
+            double[] v = ticks.get(t);
+            Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("minute", iso(t));
+            row.put("restOhlc", List.of(rest.open(), rest.high(), rest.low(), rest.close()));
+            row.put("liveOhlc", List.of(v[4], v[5], v[6], v[7]));
+            row.put("restVolume", rest.volume());
+            row.put("ticks", (long) v[0]);
+            row.put("tickVolumeSum", v[1]);
+            row.put("tickVolumeFirst", Double.isFinite(v[2]) ? v[2] : null);
+            row.put("tickVolumeLast", Double.isFinite(v[3]) ? v[3] : null);
+            out.add(row);
+        }
+        return out;
+    }
+
+    /**
+     * Asks LSE itself what its newest data for a symbol is, to tell "LSE has nothing newer" from
+     * "our export request is wrong": {@code /v3/preview} for 1m and 1d without from/to (the server
+     * picks the newest ten buckets), the pair's {@code tick_last} from {@code /v3/pairs}, and the
+     * stored-candle bounds from {@code /v3/overview}. Four calls, all within the call budget and
+     * on the download thread, at most once per {@link #PROBE_EVERY_MILLIS}; in between, the last
+     * answer is returned again, marked {@code cached}.
+     */
+    public Map<String, Object> probe(String symbol) {
+        String pair = pair(symbol);
+        if (!isEnabled() || pair == null || !symbols.contains(normalize(symbol))) return Map.of("error", "not-served");
+        synchronized (probeLock) {
+            long now = clock.millis();
+            if (lastProbe != null && now - lastProbeMillis < PROBE_EVERY_MILLIS) {
+                Map<String, Object> again = new java.util.LinkedHashMap<>(lastProbe);
+                again.put("cached", true);
+                again.put("nextProbeInSeconds", (PROBE_EVERY_MILLIS - (now - lastProbeMillis)) / 1000);
+                return again;
+            }
+            Map<String, Object> result;
+            try {
+                result = downloader.submit(() -> runProbe(normalize(symbol), pair))
+                        .get(requestTimeout.toMillis() * 4 + 10_000, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Map.of("error", "probe-interrupted");
+            } catch (ExecutionException | TimeoutException | RejectedExecutionException e) {
+                return Map.of("error", "probe-failed", "kind", e.getClass().getSimpleName());
+            }
+            lastProbeMillis = now;
+            lastProbe = result;
+            return result;
+        }
+    }
+
+    private Map<String, Object> runProbe(String symbol, String pair) {
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("symbol", symbol);
+        out.put("pair", pair);
+        out.put("at", Instant.ofEpochMilli(clock.millis()).toString());
+        out.put("cached", false);
+
+        Map<String, Object> previews = new java.util.LinkedHashMap<>();
+        Map<String, Object> ours = new java.util.LinkedHashMap<>();
+        Map<String, Object> verdict = new java.util.LinkedHashMap<>();
+        for (String interval : List.of("1m", "1d")) {
+            Map<String, Object> preview = probeJson("/v3/preview?market=crypto&symbol=" + pair + "&timeframe=" + interval
+                    + "&data=candles", pair + " preview " + interval);
+            Long newest = null;
+            JsonNode body = (JsonNode) preview.remove("#body");
+            if (body != null) {
+                JsonNode rows = body.get("rows");
+                int count = rows != null && rows.isArray() ? rows.size() : 0;
+                preview.put("rows", count);
+                if (count > 0) {
+                    JsonNode first = rows.get(0), last = rows.get(count - 1);
+                    preview.put("firstRowTime", shown(first.get("time")));
+                    preview.put("lastRowTime", shown(last.get("time")));
+                    if (last.get("date") != null) preview.put("lastRowDate", shown(last.get("date")));
+                    preview.put("lastRow", shown(last));
+                    JsonNode date = last.get("date"), time = last.get("time");
+                    if ("1d".equals(interval) && date != null && date.isString()) newest = parseDate(date.asString().trim());
+                    if (newest == null && time != null && time.isString()) {
+                        newest = parseTime(time.asString().trim());
+                        if (newest != null && "1d".equals(interval)) newest = Math.floorDiv(newest, 86_400L) * 86_400L;
+                    }
+                }
+                preview.put("availability", shown(body.get("availability")));
+                preview.put("message", shown(body.get("message")));
+            }
+            previews.put(interval, preview);
+
+            Map<String, Object> mine = new java.util.LinkedHashMap<>();
+            Entry entry = entries.get(pair + "/" + interval);
+            Held held = entry == null ? null : entry.held;
+            Long last = held == null || held.bars().isEmpty() ? null : held.bars().get(held.bars().size() - 1).t();
+            mine.put("held", held != null);
+            mine.put("bars", held == null ? null : held.bars().size());
+            mine.put("lastBar", last == null ? null : iso(last));
+            mine.put("refreshedAt", held == null ? null : Instant.ofEpochMilli(held.refreshedAtMillis()).toString());
+            mine.put("lastExport", entry == null ? null : describe(entry.attempt));
+            ours.put(interval, mine);
+
+            verdict.put(interval, newest == null || last == null ? "unknown"
+                    : newest > last ? "lse-preview-is-newer-than-our-export"
+                    : newest < last ? "our-export-is-newer-than-lse-preview" : "same-newest-bar");
+            if (newest != null) verdict.put(interval + "PreviewNewest", iso(newest));
+        }
+        out.put("lsePreview", previews);
+
+        String coin = pair.substring(0, pair.length() - "USDT".length());
+        Map<String, Object> listing = probeJson("/v3/pairs?market=crypto&q=" + coin + "&limit=200", pair + " pairs");
+        JsonNode pairsBody = (JsonNode) listing.remove("#body");
+        if (pairsBody != null) {
+            JsonNode rows = pairsBody.get("pairs");
+            listing.put("listed", false);
+            if (rows != null && rows.isArray()) {
+                for (int i = 0; i < rows.size(); i++) {
+                    JsonNode row = rows.get(i);
+                    JsonNode name = row.get("symbol");
+                    if (name == null || !name.isString() || !pair.equalsIgnoreCase(name.asString())) continue;
+                    listing.put("listed", true);
+                    for (String field : List.of("symbol", "active", "tick_count", "tick_count_status", "tick_count_as_of",
+                            "tick_first", "tick_last", "availability")) {
+                        listing.put(field, shown(row.get(field)));
+                    }
+                    break;
+                }
+            }
+        }
+        out.put("lsePairs", listing);
+
+        Map<String, Object> overview = probeJson("/v3/overview?market=crypto&symbol=" + pair, pair + " overview");
+        JsonNode overviewBody = (JsonNode) overview.remove("#body");
+        if (overviewBody != null) {
+            overview.put("history", shown(overviewBody.get("history")));
+            overview.put("as_of", shown(overviewBody.get("as_of")));
+        }
+        out.put("lseOverview", overview);
+
+        out.put("ours", ours);
+        out.put("verdict", verdict);
+        return out;
+    }
+
+    /** One JSON call for the probe: {httpStatus, code?} plus the parsed body under "#body" on a 200. */
+    private Map<String, Object> probeJson(String pathAndQuery, String what) {
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        if (!permit()) {
+            out.put("skipped", "call-budget-or-back-off");
+            return out;
+        }
+        HttpResponse<byte[]> response;
+        try {
+            response = get(base + pathAndQuery, what);
+        } catch (MarketDataException e) {
+            out.put("error", "transport-failure");
+            return out;
+        }
+        out.put("httpStatus", response.statusCode());
+        if (response.statusCode() != 200) {
+            out.put("code", errorCode(response.body()));
+            return out;
+        }
+        try {
+            JsonNode body = JSON.readTree(response.body());
+            if (body != null && body.isObject()) out.put("#body", body);
+            else out.put("error", "not-an-object");
+        } catch (RuntimeException e) {
+            out.put("error", "unreadable-json");
+        }
+        return out;
+    }
+
+    /** A value from an LSE answer made fit to show: plain data, bounded, and never the key. */
+    private Object shown(JsonNode node) {
+        if (node == null || node.isNull()) return null;
+        String text = node.toString();
+        if (text.contains(key)) return "[redacted]";
+        if (text.length() > 2_000) return text.substring(0, 2_000) + "...";
+        try {
+            return JSON.treeToValue(node, Object.class);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     // ------------------------------------------------------------------ HTTP
 
     /**
@@ -588,7 +1083,7 @@ public class CryptoLseRepository {
         // A history limit learnt earlier: do not ask below it again.
         from = Math.max(from, entry.floorSeconds);
         if (from >= to) return List.of();
-        HttpResponse<byte[]> response = get(exportUrl(base, entry.pair, entry.interval, from, to), what);
+        HttpResponse<byte[]> response = tracked(entry, from, to, what);
         int status = response.statusCode();
         if (status == 403 && "history-limit".equals(errorCode(response.body()))) {
             // The plan does not reach that far back. Not a key problem and not other series'
@@ -605,13 +1100,15 @@ public class CryptoLseRepository {
             if (earliest >= to) return List.of(); // nothing in this range is in the plan
             if (!permit()) throw new MarketDataException(UNAVAILABLE, 503); // clamped on the next try
             from = earliest;
-            response = get(exportUrl(base, entry.pair, entry.interval, from, to), what);
+            response = tracked(entry, from, to, what);
             status = response.statusCode();
         }
         if (status == 200) {
             try {
                 List<Bar> bars = parseCsv(response.body(), entry.interval);
                 logger.debug("LSE {} from {}: {} bars", what, stamp(from), bars.size());
+                Attempt sent = entry.attempt;
+                if (sent != null) entry.attempt = new Attempt(sent.atMillis(), sent.from(), sent.to(), 200, "ok", bars.size());
                 return bars;
             } catch (IOException | RuntimeException e) {
                 logger.warn("LSE {} answered an unreadable file ({})", what, e.getClass().getSimpleName());
@@ -649,6 +1146,22 @@ public class CryptoLseRepository {
             logger.warn("LSE {} answered HTTP {} ({})", what, status, code);
         }
         throw new MarketDataException(UNAVAILABLE, 503);
+    }
+
+    /** One export, with what was sent and what came back remembered for the status page. */
+    private HttpResponse<byte[]> tracked(Entry entry, long from, long to, String what) {
+        long at = clock.millis();
+        entry.attempt = new Attempt(at, from, to, 0, "pending", -1);
+        try {
+            HttpResponse<byte[]> response = get(exportUrl(base, entry.pair, entry.interval, from, to), what);
+            int status = response.statusCode();
+            entry.attempt = new Attempt(at, from, to, status, status == 200 ? "ok" : errorCode(response.body()),
+                    status == 404 ? 0 : -1);
+            return response;
+        } catch (RuntimeException e) {
+            entry.attempt = new Attempt(at, from, to, 0, "transport-failure", -1);
+            throw e;
+        }
     }
 
     /** The "code" of an LSE error body if it looks like one of theirs, else "unknown". Never the message. */

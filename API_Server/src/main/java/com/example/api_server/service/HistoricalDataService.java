@@ -606,7 +606,16 @@ public class HistoricalDataService {
         return i == 0 ? bars : bars.subList(i, bars.size());
     }
 
-    /** 15m/30m from 5m, 4h from 1h (buckets on the UTC clock), 1wk from 1d (weeks start Monday UTC). */
+    /**
+     * 15m/30m from 5m, 4h from 1h (buckets on the UTC clock), 1wk from 1d (weeks start Monday UTC).
+     *
+     * <p>A bucket that contains a bar built from the live tick stream ({@code Bar.live}) is kept
+     * only when it is exact: its stored bars run without a hole from the bucket's start, and to
+     * its end unless it is the newest bucket (still forming). Otherwise the bucket is left out,
+     * so the hole between where the REST export ends and where the stream began stays a hole
+     * instead of becoming a bar made from part of its time. Such a bar has volume 0, like the
+     * live bars in it. Buckets of REST bars only are built as before.
+     */
     private List<CryptoLseRepository.Bar> aggregateCrypto(List<CryptoLseRepository.Bar> bars,
                                                               String stored, String requested) {
         if (stored.equals(requested) || bars.isEmpty()) return bars;
@@ -622,16 +631,37 @@ public class HistoricalDataService {
                     : Math.floorDiv(bar.t(), width) * width;
             grouped.computeIfAbsent(key, k -> new ArrayList<>()).add(bar);
         }
+        long storedWidth = switch (stored) {
+            case "5m" -> 300;
+            case "1h" -> 3_600;
+            default -> 86_400;
+        };
+        long bucketWidth = weekly ? 7 * 86_400 : width;
         List<CryptoLseRepository.Bar> result = new ArrayList<>(grouped.size());
+        int index = 0;
         for (Map.Entry<Long, List<CryptoLseRepository.Bar>> entry : grouped.entrySet()) {
+            boolean newest = ++index == grouped.size();
             List<CryptoLseRepository.Bar> group = entry.getValue();
+            boolean live = group.stream().anyMatch(CryptoLseRepository.Bar::live);
+            if (live && !exactBucket(group, entry.getKey(), storedWidth, bucketWidth, newest)) continue;
             double high = group.stream().mapToDouble(CryptoLseRepository.Bar::high).max().orElse(0);
             double low = group.stream().mapToDouble(CryptoLseRepository.Bar::low).min().orElse(0);
-            double volume = roundCoins(group.stream().mapToDouble(CryptoLseRepository.Bar::volume).sum());
+            double volume = live ? 0 : roundCoins(group.stream().mapToDouble(CryptoLseRepository.Bar::volume).sum());
             result.add(new CryptoLseRepository.Bar(entry.getKey(), group.get(0).open(), high, low,
-                    group.get(group.size() - 1).close(), volume));
+                    group.get(group.size() - 1).close(), volume, live));
         }
         return result;
+    }
+
+    /** True when the stored bars cover the bucket from its start without a hole (and to its end, unless it is still forming). */
+    private static boolean exactBucket(List<CryptoLseRepository.Bar> group, long start, long storedWidth,
+                                       long bucketWidth, boolean forming) {
+        long expected = start;
+        for (CryptoLseRepository.Bar bar : group) {
+            if (bar.t() != expected) return false;
+            expected += storedWidth;
+        }
+        return forming || expected == start + bucketWidth;
     }
 
     /** Coin volumes are fractional; 8 decimals (one satoshi) keeps float noise out of the summed JSON. */
@@ -661,13 +691,19 @@ public class HistoricalDataService {
                                 : Instant.ofEpochSecond(b.t()).atZone(ZoneOffset.UTC).toLocalDate().toString(),
                         b.open(), b.high(), b.low(), b.close(), b.volume()))
                 .collect(Collectors.toList());
-        return new HistoricalDataResponse(
+        HistoricalDataResponse response = new HistoricalDataResponse(
                 symbol.toUpperCase(Locale.ROOT),
                 period,
                 interval,
                 LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")),
                 data
         );
+        // Live-built bars only ever follow the stored ones, so they are a tail. The client uses
+        // the count to ask again from the last stored bar, so that tail is replaced on every poll.
+        int live = 0;
+        while (live < bars.size() && bars.get(bars.size() - 1 - live).live()) live++;
+        if (live > 0) response.setLiveBars(live);
+        return response;
     }
 
     /**

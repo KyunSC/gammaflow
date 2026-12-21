@@ -37,6 +37,11 @@ public class MarketDataController {
      * Live tick for the developing bar. Hits Yahoo Finance directly (no
      * Supabase read) and is cached in-memory so many clients share one
      * upstream call per TTL.
+     *
+     * Crypto (*-USD) never goes to Yahoo while its bars come from London
+     * Strategic Edge: the answer is the last tick of LSE's live stream with
+     * its own time in {@code asOf}, or a ticker without a price when there is
+     * none. The chart paints a tick only onto the bar whose bucket holds it.
      */
     @GetMapping("/live")
     @RateLimiter(name = "marketDataApi")
@@ -47,6 +52,13 @@ public class MarketDataController {
             MarketDataResponse response = new MarketDataResponse();
             response.setTimestamp(String.valueOf(java.time.Instant.now().getEpochSecond()));
             response.setTickers(List.of(simulated));
+            return response;
+        }
+        com.example.api_server.dto.TickerData lse = marketDataService.lseQuote(symbol, 0, false);
+        if (lse != null) {
+            MarketDataResponse response = new MarketDataResponse();
+            response.setTimestamp(String.valueOf(java.time.Instant.now().getEpochSecond()));
+            response.setTickers(List.of(lse));
             return response;
         }
         return liveMarketDataService.getLivePrice(symbol);

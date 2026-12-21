@@ -10,11 +10,12 @@ import DrawingSelector from '../../../components/DrawingSelector'
 import ChartTypeSelector from '../../../components/ChartTypeSelector'
 import TrendLogicTable from '../../../components/TrendLogicTable'
 import IvWallsPanel from '../../../components/IvWallsPanel'
-import { IV_WALL_VOL_INDEX, rthCloses, dailyCloses } from '../../../lib/ivWalls'
+import { IV_WALL_VOL_INDEX } from '../../../lib/ivWalls'
 import DrawingsInspector from '../../../components/DrawingsInspector'
 import { DEFAULT_CHART_COLORS, CHART_COLORS_STORAGE_KEY, DEFAULT_TIMEZONE, TIMEZONE_STORAGE_KEY } from '../../../components/chartDefaults'
 import { INDICATORS_STORAGE_KEY, INDICATOR_OVERRIDES_STORAGE_KEY } from '../../../components/indicators'
 import { SIMULATED_LABEL, SIMULATED_HINT, isSimulated, sameSource } from '../../../lib/simulatedData'
+import { canPaintLiveTick, liveBarCount, sinceAnchorIndex, storedBars } from '../../../lib/liveTick'
 import { DATA_SOURCE } from '../../../lib/dataSource.mjs'
 import { sweepLegacyCaches } from '../../../lib/legacyCacheSweep.mjs'
 
@@ -79,6 +80,11 @@ export default function TickerDetail({ params }) {
   const [drawings, setDrawings] = useState([])
   const [timezone, setTimezone] = useState(DEFAULT_TIMEZONE)
   const [livePrice, setLivePrice] = useState(null)
+  // The tick's own time (UTC epoch seconds), sent for crypto only. A crypto tick is
+  // painted onto the last bar only when it falls inside that bar (lib/liveTick.js).
+  const [liveAsOf, setLiveAsOf] = useState(null)
+  // Interval of the bars in ohlcData; null while another interval's bars are still on screen.
+  const [barsInterval, setBarsInterval] = useState(null)
   // Simulated (demo) data: the backend flags the bars and the live tick. The
   // tick is merged into the bars only when both come from the same source.
   const [simulated, setSimulated] = useState(false)
@@ -145,8 +151,10 @@ export default function TickerDetail({ params }) {
     return () => window.clearInterval(gexInterval)
   }, [symbol])
 
-  // IV walls (NQ/ES): ~3 months of 1h bars for the 16:00 closes and 20-day σ, plus daily VXN/VIX from Yahoo
-  // (/api/historical/vol-index, since ^VXN is not ingested). The walls only change once a day.
+  // IV walls (NQ/ES): the desk's inputs from /api/desk?part=chart (lib/deskData.js chartInputs, Yahoo read
+  // directly): the 16:00 closes of the contract the desk trades, the continuous symbol's closes for sessions of
+  // earlier contracts, and daily VXN/VIX. Local only: a synthetic build answers 404 and the indicator stays empty.
+  // The walls only change once a day.
   const ivVolSymbol = IV_WALL_VOL_INDEX[symbol]
   const ivActive = activeIndicators.includes('iv-walls') && !!ivVolSymbol
   useEffect(() => {
@@ -155,23 +163,19 @@ export default function TickerDetail({ params }) {
       setIvWalls(null)
       return
     }
+    // Another symbol's closes must not be drawn while this one's load.
+    setIvWallInputs(null)
     let cancelled = false
-    const toCols = (bars) => ({
-      time: bars.map(b => Number(b.time)),
-      close: bars.map(b => Number(b.close)),
-    })
     const load = async () => {
       try {
-        const [hRes, vRes] = await Promise.all([
-          fetch(`/api/historical?symbol=${encodeURIComponent(symbol)}&period=3mo&interval=1h`),
-          fetch(`/api/historical/vol-index?symbol=${encodeURIComponent(ivVolSymbol)}`),
-        ])
-        if (!hRes.ok || !vRes.ok) return
-        const [h, v] = await Promise.all([hRes.json(), vRes.json()])
+        const res = await fetch(`/api/desk?part=chart&symbol=${encodeURIComponent(symbol)}`)
+        if (!res.ok) return
+        const j = await res.json()
         if (cancelled) return
-        const hc = toCols(h.data || [])
-        const vc = toCols(v.data || [])
-        setIvWallInputs({ closes: rthCloses(hc.time, hc.close), vols: dailyCloses(vc.time, vc.close), volSymbol: ivVolSymbol })
+        setIvWallInputs({
+          closes: j.continuousCloses, vols: j.vols, volSymbol: j.volSymbol, root: j.root, liveSymbol: j.liveSymbol,
+          micro: j.micro, since: j.since, contractCloses: j.contractCloses, errors: j.errors,
+        })
       } catch (err) {
         console.error('IV walls fetch error:', err)
       }
@@ -213,8 +217,13 @@ export default function TickerDetail({ params }) {
   // many viewers share a single upstream call per TTL. The returned price
   // is merged into the developing bar inside CandlestickChart via
   // mainSeries.update() — no setData, no indicator recompute.
+  // Crypto (*-USD) is different: its tick comes from London Strategic Edge's
+  // own stream (never Yahoo) with the tick's time in `asOf`, and may be absent
+  // (price null) when the stream has nothing; it is painted only onto the bar
+  // that time belongs to (canPaintLiveTick).
   useEffect(() => {
     setLivePrice(null)
+    setLiveAsOf(null)
     let cancelled = false
 
     const fetchLive = async () => {
@@ -225,7 +234,9 @@ export default function TickerDetail({ params }) {
         const body = await res.json()
         const price = body?.tickers?.[0]?.price
         if (!cancelled && typeof price === 'number' && Number.isFinite(price)) {
+          const asOf = body.tickers[0].asOf
           setLiveSimulated(isSimulated(body.tickers[0]))
+          setLiveAsOf(typeof asOf === 'number' && Number.isFinite(asOf) ? asOf : null)
           setLivePrice(price)
         }
       } catch { /* network hiccup — next tick will retry */ }
@@ -254,6 +265,16 @@ export default function TickerDetail({ params }) {
     // egress, while still showing fresh data the moment ingestion runs.
     let lastFetched = null
     let lastSimulated = false
+    // Crypto only: how many bars at the end of lastBars were built from the live
+    // tick stream (see lib/liveTick.js). They are re-read on every poll and never
+    // cached, so stored candles replace them (and fill the hole before them) as
+    // soon as the server has them. Always 0 for every other symbol.
+    let liveCount = 0
+    const saveCache = () => {
+      const settled = storedBars(lastBars, liveCount)
+      // With a live tail left out, the version no longer describes what is saved.
+      if (settled.length) writeHistoricalCache(cacheKey, settled, liveCount ? null : lastFetched, lastSimulated)
+    }
 
     // Intraday bars use epoch-seconds strings; daily/weekly use YYYY-MM-DD.
     // Incremental polling is only worthwhile for intraday — daily series are
@@ -280,6 +301,7 @@ export default function TickerDetail({ params }) {
       isInitial = false
     }
     setSimulated(lastSimulated)
+    setBarsInterval(cached ? fetchInterval : null)
 
     const parseError = async (response) => {
       const suffix = response.status >= 500 ? ' (API)' : ''
@@ -325,13 +347,19 @@ export default function TickerDetail({ params }) {
       lastSimulated = isSimulated(result)
       setSimulated(lastSimulated)
       setOhlcData(result.data)
-      writeHistoricalCache(cacheKey, lastBars, lastFetched, lastSimulated)
+      setBarsInterval(fetchInterval)
+      liveCount = liveBarCount(result)
+      saveCache()
       if (isInitialLoad) setWarmingUp(false)
     }
 
     const fetchIncremental = async () => {
       if (!lastBars.length) return fetchFull()
-      const lastTime = Number(lastBars[lastBars.length - 1].time)
+      // Ask from the last stored bar: with live-built bars held, that makes the
+      // answer cover (and so replace) all of them.
+      const anchor = sinceAnchorIndex(lastBars.length, liveCount)
+      if (anchor < 0) return fetchFull()
+      const lastTime = Number(lastBars[anchor].time)
       if (!Number.isFinite(lastTime)) return fetchFull()
 
       const url = new URL('/api/historical/since', window.location.origin)
@@ -358,8 +386,9 @@ export default function TickerDetail({ params }) {
       const firstNew = Number(newBars[0].time)
       const merged = lastBars.filter(b => Number(b.time) < firstNew).concat(newBars)
       lastBars = merged
+      liveCount = liveBarCount(result)
       setOhlcData(merged)
-      writeHistoricalCache(cacheKey, merged, lastFetched, lastSimulated)
+      saveCache()
     }
 
     const fetchOHLCData = async () => {
@@ -594,7 +623,7 @@ export default function TickerDetail({ params }) {
         )}
         {!loading && !warmingUp && !error && ohlcData.length > 0 && (
           <div className="chart-with-trend">
-            <CandlestickChart data={tickBars ? aggregateToTickBars(ohlcData, tickBars) : ohlcData} symbol={symbol} upColor={upColor} downColor={downColor} bgColor={bgColor} borderUpColor={borderUpColor} borderDownColor={borderDownColor} activeIndicators={activeIndicators} indicatorOverrides={indicatorOverrides} gexLevels={gexLevels} gexUseEtfStrike={!!gexSource?.useEtfStrike} chartType={chartType} drawingTool={drawingTool} drawings={drawings} onDrawingComplete={(d) => { setDrawings(prev => [...prev, d]); setDrawingTool(null) }} onDrawingUpdate={(idx, updated) => { setDrawings(prev => updated === null ? prev.filter((_, i) => i !== idx) : prev.map((d, i) => i === idx ? updated : d)) }} timezone={timezone} livePrice={sameSource(liveSimulated, simulated) ? livePrice : null} ivWallInputs={ivActive ? ivWallInputs : null} onIvWalls={setIvWalls} />
+            <CandlestickChart data={tickBars ? aggregateToTickBars(ohlcData, tickBars) : ohlcData} symbol={symbol} upColor={upColor} downColor={downColor} bgColor={bgColor} borderUpColor={borderUpColor} borderDownColor={borderDownColor} activeIndicators={activeIndicators} indicatorOverrides={indicatorOverrides} gexLevels={gexLevels} gexUseEtfStrike={!!gexSource?.useEtfStrike} chartType={chartType} drawingTool={drawingTool} drawings={drawings} onDrawingComplete={(d) => { setDrawings(prev => [...prev, d]); setDrawingTool(null) }} onDrawingUpdate={(idx, updated) => { setDrawings(prev => updated === null ? prev.filter((_, i) => i !== idx) : prev.map((d, i) => i === idx ? updated : d)) }} timezone={timezone} livePrice={sameSource(liveSimulated, simulated) && canPaintLiveTick({ symbol, interval: barsInterval, tickBars, lastBarTime: ohlcData.length ? ohlcData[ohlcData.length - 1].time : null, asOf: liveAsOf }) ? livePrice : null} ivWallInputs={ivActive ? ivWallInputs : null} onIvWalls={setIvWalls} />
             {activeIndicators.includes('trend-logic') && (
               <TrendLogicTable symbol={symbol} />
             )}

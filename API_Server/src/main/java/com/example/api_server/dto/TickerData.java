@@ -7,6 +7,21 @@ public class TickerData {
     private Double previousClose;
     /** True for a SIMULATED quote (public demo crypto); null otherwise and then left out of the JSON. */
     private Boolean simulated;
+    /**
+     * Epoch seconds (UTC) of the tick the price comes from, when the source reports one (crypto:
+     * the LSE stream's tick time, or now for a simulated quote). Null otherwise and then left out
+     * of the JSON, so every other symbol's quote is unchanged.
+     */
+    private Long asOf;
+
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    public Long getAsOf() {
+        return asOf;
+    }
+
+    public void setAsOf(Long asOf) {
+        this.asOf = asOf;
+    }
 
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     public Boolean getSimulated() {

@@ -140,8 +140,8 @@ public class SyntheticCryptoRepository {
         return symbol != null && isActive() && symbols.contains(symbol.toUpperCase(Locale.ROOT));
     }
 
-    /** Simulated last price and the price at 00:00 UTC today, for the dashboard card. */
-    public record Quote(double price, double previousClose) {}
+    /** Simulated last price and the price at 00:00 UTC today, for the dashboard card; {@code asOf} is the clock's epoch second the price was read at. */
+    public record Quote(double price, double previousClose, long asOf) {}
 
     public Quote quote(String symbol) {
         if (!serves(symbol)) return null;
@@ -152,7 +152,7 @@ public class SyntheticCryptoRepository {
         fill(sym, k, 2, s);
         double last = lerp(s.log[0], s.log[1], now % STEP);
         fill(sym, (now / 86_400) * STEPS_PER_DAY, 1, s);
-        return new Quote(sym.price(last), sym.price(s.log[0]));
+        return new Quote(sym.price(last), sym.price(s.log[0]), now);
     }
 
     /**

@@ -23,6 +23,17 @@ public class HistoricalDataResponse {
     public void setSimulated(Boolean simulated) { this.simulated = simulated; }
 
     /**
+     * Crypto only: how many bars at the END of {@code data} were built from the live tick stream
+     * rather than read from the stored candles (they are provisional: the stored candles replace
+     * them, and fill any hole before them, once the vendor publishes that time). Null, and then
+     * left out of the JSON, when there are none: every other response keeps its exact shape.
+     */
+    private Integer liveBars;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    public Integer getLiveBars() { return liveBars; }
+    public void setLiveBars(Integer liveBars) { this.liveBars = liveBars; }
+
+    /**
      * Epoch-second of the most recent {@code fetched_at} the server has seen
      * for this symbol/interval. Clients echo this back on the next /since
      * call so the server can short-circuit when ingestion hasn't advanced.
