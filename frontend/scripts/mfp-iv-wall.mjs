@@ -1,6 +1,8 @@
 // IV-wall break on MFP's NAS100 perp through the REST API (lib/mfpIvWall.js has the rules, lib/mfpClient.js the API).
 //
-//   node scripts/mfp-iv-wall.mjs status                 # accounts the key sees, today's bot orders, NAS100 positions
+//   node scripts/mfp-iv-wall.mjs status                 # accounts the key sees; today's bot orders, fills, open NAS100
+//                                                       # position and its resting stop and target. Prints account
+//                                                       # numbers and prices: run it locally, never in a public log
 //   node scripts/mfp-iv-wall.mjs smoke [--send]         # sandbox only: place a far-away stop entry, read it, cancel it
 //   node scripts/mfp-iv-wall.mjs smoke --fill [--send]  # sandbox only: buy 0.01 units at market, check the exits, close
 //   node scripts/mfp-iv-wall.mjs run [--send]           # what the clock says: place / cancel entries / flatten
@@ -36,7 +38,7 @@ for (const file of [new URL('../.env', import.meta.url), new URL('../../.env', i
 const jiti = createJiti(import.meta.url)
 const { etDateKey } = await jiti.import('../lib/ivWalls.js')
 const { createMfp, NAS100_MARKET } = await jiti.import('../lib/mfpClient.js')
-const { runIvWall, resolveAccounts, botPhase, secondsToOpen, secondsToNextStep, findEntry, closeRequest } = await jiti.import('../lib/mfpIvWall.js')
+const { runIvWall, resolveAccounts, botPhase, secondsToOpen, secondsToNextStep, closeRequest, sessionReport } = await jiti.import('../lib/mfpIvWall.js')
 const { dailyInputs, liveInputs } = await jiti.import('../lib/deskData.js')
 
 const args = process.argv.slice(2)
@@ -79,19 +81,12 @@ async function leverageFor(mfp) {
 async function status(mfp) {
   const list = await mfp.accounts()
   say(`${mfp.env === 'test' ? 'sandbox' : 'LIVE'} key, ${list.length} account(s)`)
-  const key = etDateKey(Math.floor(Date.now() / 1000))
+  const key = etDateKey(Math.floor(Date.now() / 1000))   // the ET day: after midnight yesterday's orders are not shown
   for (const a of list) {
     say(`${a.account_number}  ${a.display_name || a.name}  ${a.stage}  ${a.status}  balance $${a.balance}`)
     if (a.status !== 'active') continue
     const tag = String(a.account_number).replace(/[^A-Za-z0-9]/g, '')
-    for (const wall of ['U', 'L']) {
-      const { order: o } = await findEntry(mfp, key, tag, wall)
-      if (o) say(`   ${wall} entry: ${o.side} ${o.size} units, ${o.status}${o.reject_reason ? ` (${o.reject_reason})` : ''}`)
-    }
-    for (const p of (await mfp.positions(a.id)).filter(p => p.market_id === NAS100_MARKET)) {
-      say(`   NAS100 position: ${p.side} ${p.size} units`)
-      detail(`entry ${p.entry_price}`)
-    }
+    for (const line of await sessionReport(mfp, { id: a.id, tag }, key)) say(`   ${line}`)
   }
 }
 

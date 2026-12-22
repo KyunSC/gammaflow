@@ -40,7 +40,7 @@ const LAST_LISTED = [...NYSE_CLOSED].sort().at(-1)
 export const DEFAULT_ACCOUNTS = [
   { name: 'Lucid Flex 50K', market: 'NQ', risk: 455 },
   { name: 'MFP Elite 50K ($455)', market: 'NAS100', risk: 455 },
-  { name: 'MFP Elite 50K ($750)', market: 'NAS100', risk: 750 },
+  { name: 'MFP Elite 50K #2 ($455)', market: 'NAS100', risk: 455 },
   { name: 'MFP Select 10K', market: 'NAS100', risk: 75 },
 ]
 

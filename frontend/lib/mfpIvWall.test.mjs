@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createJiti } from 'jiti'
 const jiti = createJiti(import.meta.url)
-const { botPhase, secondsToOpen, sessionClock, wallState, entryRequest, resolveAccounts, runIvWall, clientId, findEntry, closeRequest, entryProblem, secondsToNextStep } = await jiti.import('./mfpIvWall.js')
+const { botPhase, secondsToOpen, sessionClock, wallState, entryRequest, resolveAccounts, runIvWall, clientId, findEntry, closeRequest, entryProblem, secondsToNextStep, sessionReport } = await jiti.import('./mfpIvWall.js')
 const { deskPlan, measureGap } = await jiti.import('./ivWallDesk.js')
 const { MfpError, NAS100_MARKET } = await jiti.import('./mfpClient.js')
 
@@ -367,4 +367,81 @@ test('place with a feed: the first session after the third Friday places both en
   const plan = deskPlan({ key: key(21), closes, vols: v, accounts: [], gap: measureGap(at(9, 0, 30, c), at(9, 0, 30, c - GAP), key(21)) })
   assert.equal(mfp.calls.place[0].trigger_price, plan.nas.long.entry)
   assert.equal(mfp.calls.place[1].trigger_price, plan.nas.short.entry)
+})
+
+/** An account whose lower wall filled at 11:20:29 ET; `later` fills are newest first, as MFP lists them. */
+function filledShort({ later = [], positions = [], closed = [], working = [] } = {}) {
+  const mfp = fakeMfp({ working })
+  const ms = (hh, mm, ss = 0) => et(14, hh, mm, ss) * 1000
+  const entry = {
+    id: 'e1', client_order_id: clientId(KEY, '10001', 'L'), market_id: NAS100_MARKET, side: 'sell', size: 2, status: 'filled',
+    trigger_price: 27000, fill_price: 26996, fee: 1.35, realized_pnl: 0, requested_at: ms(9, 30, 15), settled_at: ms(11, 20, 29),
+  }
+  mfp.orders.set(entry.client_order_id, entry)
+  const old = { ...entry, id: 'old', client_order_id: 'x', settled_at: ms(9, 0) }   // before today's entries
+  const other = { ...entry, id: 'btc', market_id: 'binance|BTCUSDT', settled_at: ms(12, 0) }
+  mfp.fills = async () => [...later, other, entry, old]
+  mfp.positions = async (id, status) => (status === 'closed' ? closed : positions)
+  return mfp
+}
+
+test('sessionReport: fills with their slippage, and the net of today\'s closed NAS100 trade', async () => {
+  const trade = {
+    market_id: NAS100_MARKET, status: 'closed', side: 'short', size: 2, entry_price: 26996, exit_price: 27110,
+    realized_pnl: -228, fees: 2.71, funding: -1.46, opened_at: et(14, 11, 20, 29) * 1000,
+  }
+  const mfp = filledShort({
+    later: [{
+      id: 'c1', client_order_id: clientId(KEY, '10001', 'flat-1'), market_id: NAS100_MARKET, side: 'buy', size: 2, status: 'filled',
+      expected_price: 27100, fill_price: 27110, fee: 1.36, settled_at: et(14, 15, 55, 9) * 1000,
+    }],
+    closed: [trade, { ...trade, market_id: 'binance|BTCUSDT' }, { ...trade, opened_at: et(11, 11, 0) * 1000 }],
+  })
+  assert.deepEqual(await sessionReport(mfp, ACCOUNT, KEY), [
+    'L entry: sell 2 units, filled 11:20:29 ET at 26996.00 (trigger 27000.00, 4.00 pts worse), fee $1.35',
+    'bot close: buy 2 units, filled 15:55:09 ET at 27110.00 (price when sent 27100.00, 10.00 pts worse), fee $1.36',
+    'closed trade: short 2 units, 26996.00 to 27110.00, net -$232.17 (price -$228.00, fees -$2.71, funding -$1.46)',
+  ])
+  assert.deepEqual([mfp.calls.place, mfp.calls.cancel, mfp.calls.close], [[], [], []])
+})
+
+test('sessionReport: a stop fill is named, and so is an order that is not the bot\'s', async () => {
+  const fill = { market_id: NAS100_MARKET, side: 'buy', size: 1, status: 'filled', fee: 1 }
+  const lines = await sessionReport(filledShort({ later: [
+    { ...fill, id: 'm', fill_price: 27050, settled_at: et(14, 13, 0) * 1000 },
+    { ...fill, id: 's', bracket_role: 'stop_loss', trigger_price: 27200, fill_price: 27200, settled_at: et(14, 12, 0) * 1000 },
+  ] }), ACCOUNT, KEY)
+  assert.deepEqual(lines.slice(1), [
+    'stop loss: buy 1 units, filled 12:00:00 ET at 27200.00 (trigger 27200.00, no slippage), fee $1.00',
+    'order that is not the bot\'s: buy 1 units, filled 13:00:00 ET at 27050.00, fee $1.00',
+  ])
+})
+
+test('sessionReport: an open position shows its resting exits, or says which one is missing', async () => {
+  const positions = [{ market_id: NAS100_MARKET, status: 'open', side: 'short', size: 2, entry_price: 26996 }]
+  const stop = { market_id: NAS100_MARKET, reduce_only: true, bracket_role: 'stop_loss', side: 'buy', size: 2, trigger_price: 27213, status: 'resting' }
+  const target = { ...stop, bracket_role: 'take_profit', trigger_price: 26574 }
+  let lines = await sessionReport(filledShort({ positions, working: [stop, target] }), ACCOUNT, KEY)
+  assert.deepEqual(lines.slice(1), [
+    'open position: short 2 units from 26996.00',
+    'stop: buy 2 units at 27213.00 (217.00 pts from the entry), resting',
+    'target: buy 2 units at 26574.00 (422.00 pts from the entry), resting',
+  ])
+  lines = await sessionReport(filledShort({ positions, working: [target, { ...stop, market_id: 'binance|BTCUSDT' }] }), ACCOUNT, KEY)
+  assert.ok(lines.includes('NO STOP RESTING for this position'))
+})
+
+test('sessionReport: resting entries show their attached exits; an account without bot orders costs three GETs', async () => {
+  const mfp = fakeMfp()
+  mfp.fills = async () => assert.fail('no entry filled: the fills are not needed')
+  mfp.workingOrders = async () => assert.fail('no position: the working orders are not needed')
+  assert.deepEqual(await sessionReport(mfp, ACCOUNT, KEY), [])
+  const id = clientId(KEY, '10001', 'U')
+  const order = { id: 'u', client_order_id: id, side: 'buy', size: 2, status: 'resting', trigger_price: 28000, attached_stop_loss_price: 27787, attached_take_profit_price: 28425.25 }
+  mfp.orders.set(id, order)
+  assert.deepEqual(await sessionReport(mfp, ACCOUNT, KEY), ['U entry: buy 2 units, resting at 28000.00; attached stop 27787.00 (213.00 pts), target 28425.25 (425.25 pts)'])
+  mfp.orders.set(id, { ...order, attached_stop_loss_price: undefined })
+  assert.match((await sessionReport(mfp, ACCOUNT, KEY))[0], /NO STOP/)
+  mfp.orders.set(id, { ...order, status: 'canceled' })
+  assert.deepEqual(await sessionReport(mfp, ACCOUNT, KEY), ['U entry: buy 2 units, canceled'])
 })

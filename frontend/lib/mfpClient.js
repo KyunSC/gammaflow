@@ -99,7 +99,10 @@ export function createMfp({
     /** The order placed with this caller id, in any state, or null. */
     orderByClientId: async id => (await data('GET', '/v1/orders', { query: { client_order_id: id } }))?.[0] ?? null,
     workingOrders: accountId => data('GET', '/v1/orders', { query: { account_id: accountId, status: 'working' } }),
-    positions: accountId => data('GET', '/v1/positions', { query: { account_id: accountId } }),
+    /** Open positions, or with status 'closed' the first page of closed ones. */
+    positions: (accountId, status) => data('GET', '/v1/positions', { query: { account_id: accountId, status } }),
+    /** The account's newest filled orders, one per execution, newest first (the first page). */
+    fills: (accountId, limit = 50) => data('GET', '/v1/fills', { query: { account_id: accountId, limit } }),
     placeOrder: (order, idem) => data('POST', '/v1/orders', { body: order, idem }),
     /** Cancels a working order; false when it was already filled, canceled or rejected. */
     cancelOrder: async id => {

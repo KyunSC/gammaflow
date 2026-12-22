@@ -321,3 +321,78 @@ export async function runIvWall({
   if (!out.results.length) return done(phase === 'flatten' ? 'nothing open and nothing resting' : 'no unfilled entries', true)
   return out
 }
+
+const usd = x => `${x < 0 ? '-' : ''}$${f2(Math.abs(x))}`
+const pts = x => `${f2(Math.abs(x))} pts`
+/** ET time to the second of an MFP timestamp (milliseconds; the docs do not say so, the live answers are). */
+const etTime = ms => new Date(ms).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+/** " (stop trigger 27345.75, 5.75 pts worse)": how a fill compares with the price it was meant to get. */
+function slip(side, fill, ref, what) {
+  if (!Number.isFinite(fill) || !Number.isFinite(ref)) return ''
+  const worse = side === 'buy' ? fill - ref : ref - fill
+  return ` (${what} ${f2(ref)}, ${Math.abs(worse) < 0.005 ? 'no slippage' : `${pts(worse)} ${worse > 0 ? 'worse' : 'better'}`})`
+}
+function attached(o) {
+  const leg = (px, name) => (Number.isFinite(px) ? `${name} ${f2(px)} (${pts(px - o.trigger_price)})` : `NO ${name.toUpperCase()}`)
+  return `attached ${leg(o.attached_stop_loss_price, 'stop')}, ${leg(o.attached_take_profit_price, 'target')}`
+}
+
+/**
+ * Session `key` on one account ({ id, tag }) for the `status` command, as text lines WITH prices. Reads only: the
+ * two entries and their attached exits, every NAS100 fill since the entries were placed with its slippage, each
+ * closed NAS100 trade with its net dollars (price, fees and funding: this is what the balance moves by, the fills
+ * alone leave the funding out), and for an open position whether its stop and target really rest at MFP.
+ */
+export async function sessionReport(mfp, account, key) {
+  const lines = []
+  const filled = []
+  for (const wall of WALLS) {
+    const { order: o } = await findEntry(mfp, key, account.tag, wall)
+    if (!o) continue
+    const head = `${wall} entry: ${o.side} ${o.size} units, ${o.status}`
+    if (o.status === 'filled') {
+      filled.push(o)
+      lines.push(`${head} ${etTime(o.settled_at)} ET at ${f2(o.fill_price)}${slip(o.side, o.fill_price, o.trigger_price, 'trigger')}, fee ${usd(o.fee ?? 0)}`)
+    } else if (WORKING.has(o.status)) lines.push(`${head} at ${f2(o.trigger_price)}; ${attached(o)}`)
+    else lines.push(`${head}${o.reject_reason ? ` (${o.reject_reason})` : ''}`)
+  }
+
+  const open = (await mfp.positions(account.id)).filter(p => p.market_id === NAS100_MARKET && p.status === 'open')
+
+  if (filled.length) {
+    const entryIds = new Set(filled.map(o => o.id))
+    const since = Math.min(...filled.map(o => o.requested_at))
+    const fills = (await mfp.fills(account.id))
+      .filter(f => f.market_id === NAS100_MARKET && (f.settled_at ?? f.requested_at) >= since)
+      .reverse()   // oldest first
+    for (const f of fills) {
+      if (entryIds.has(f.id)) continue
+      const bot = String(f.client_order_id ?? '').startsWith(clientId(key, account.tag, 'flat-'))
+      const what = f.bracket_role === 'stop_loss' ? 'stop loss' : f.bracket_role === 'take_profit' ? 'take profit'
+        : bot ? 'bot close' : entryIds.has(f.partial_fill_root_order_id) ? 'rest of an entry' : 'order that is not the bot\'s'
+      const ref = f.bracket_role ? slip(f.side, f.fill_price, f.trigger_price, 'trigger') : bot ? slip(f.side, f.fill_price, f.expected_price, 'price when sent') : ''
+      lines.push(`${what}: ${f.side} ${f.size} units, filled ${etTime(f.settled_at ?? f.requested_at)} ET at ${f2(f.fill_price)}${ref}, fee ${usd(f.fee ?? 0)}`)
+    }
+    for (const p of await mfp.positions(account.id, 'closed')) {
+      if (p.market_id !== NAS100_MARKET || p.opened_at < since) continue
+      const fees = p.fees ?? 0, funding = p.funding ?? 0
+      lines.push(`closed trade: ${p.side} ${p.size} units, ${f2(p.entry_price)} to ${f2(p.exit_price)}, net ${usd(p.realized_pnl - fees + funding)} (price ${usd(p.realized_pnl)}, fees ${usd(-fees)}, funding ${usd(funding)})`)
+    }
+  }
+
+  if (open.length) {
+    const exits = (await mfp.workingOrders(account.id)).filter(o => o.market_id === NAS100_MARKET && o.reduce_only)
+    for (const p of open) {
+      lines.push(`open position: ${p.side} ${p.size} units from ${f2(p.entry_price)}`)
+      for (const [role, name] of [['stop_loss', 'stop'], ['take_profit', 'target']]) {
+        const legs = exits.filter(o => o.bracket_role === role && o.side === (p.side === 'long' ? 'sell' : 'buy'))
+        if (!legs.length) lines.push(`NO ${name.toUpperCase()} RESTING for this position`)
+        for (const o of legs) {
+          const px = o.trigger_price ?? o.limit_price
+          lines.push(`${name}: ${o.side} ${o.size} units at ${f2(px)} (${pts(px - p.entry_price)} from the entry), ${o.status}`)
+        }
+      }
+    }
+  }
+  return lines
+}
