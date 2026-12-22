@@ -170,7 +170,7 @@ class CryptoLseTests {
         if (bars != null) {
             for (var e : bars.subMap(from, to).entrySet()) {
                 csv.append('"').append(CSV_TIME.format(Instant.ofEpochSecond(e.getKey()))).append("\",1.0,3.0,0.5,")
-                        .append(e.getValue()).append(",0.25,7\n");
+                        .append(e.getValue()).append(",25000000,7\n"); // 0.25 coins, in 1e-8 coins
                 rows++;
             }
         }
@@ -262,8 +262,8 @@ class CryptoLseTests {
     @Test void parsesCsvByHeaderName() throws Exception {
         String csv = """
                 "trades","close","time","open","high","low","volume"
-                7,2.5,"2026-12-12 17:05:00",2,3,1,0.125
-                9,1.5,"2026-12-12 17:00:00.000",1,2,0.5,"12.75"
+                7,2.5,"2026-12-12 17:05:00",2,3,1,12500000
+                9,1.5,"2026-12-12 17:00:00.000",1,2,0.5,"1275000000"
                 1,1,2026-12-12T17:10:00Z,1,2,1,
                 1,1,"2026-12-12 17:15",1,2,1,1
                 1,1,"2026-13-40 17:15:00",1,2,1,1
@@ -274,26 +274,30 @@ class CryptoLseTests {
                 not a row at all
 
                 1,4.5,"2026-12-12 17:35:00",4,5,3,-3
-                1,9,"2026-12-12 17:05:00",9,9,9,9
+                1,9,"2026-12-12 17:05:00",9,9,9,456606000
                 """;
         List<Bar> bars = CryptoLseRepository.parseCsv(csv.getBytes(StandardCharsets.UTF_8), "5m");
         assertEquals(List.of(
                 new Bar(epoch("2026-12-12T17:00:00Z"), 1, 2, 0.5, 1.5, 12.75), // fractional seconds, quoted number
-                new Bar(epoch("2026-12-12T17:05:00Z"), 9, 9, 9, 9, 9),          // duplicate time: the later row wins
+                // Duplicate time: the later row wins. Volume arrives in 1e-8 coins and leaves in coins.
+                new Bar(epoch("2026-12-12T17:05:00Z"), 9, 9, 9, 9, 4.56606),
                 new Bar(epoch("2026-12-12T17:10:00Z"), 1, 2, 1, 1, 0),          // T/Z accepted, volume may be empty
                 new Bar(epoch("2026-12-12T17:35:00Z"), 4, 5, 3, 4.5, 0)), bars); // negative volume is no volume
 
         // Daily files: the session date is the bar's day, whatever time the first trade printed.
         String daily = """
                 "time","open","high","low","close","volume","trades","date"
-                "2026-10-01 04:02:00",334.18,334.83,325.82,330.79,15666143.5,265910,"2026-10-01"
+                "2026-10-01 04:02:00",334.18,334.83,325.82,330.79,1566614350000000,265910,"2026-10-01"
                 "2026-10-02 00:00:00",331.14,334.54,330.17,333.53,15026716,228816,"2026-10-02"
                 "2026-10-03 09:30:00",1,2,0.5,1.5,3,4,""
                 """;
         List<Bar> days = CryptoLseRepository.parseCsv(daily.getBytes(StandardCharsets.UTF_8), "1d");
         assertEquals(List.of(epoch("2026-10-01T00:00:00Z"), epoch("2026-10-02T00:00:00Z"), epoch("2026-10-03T00:00:00Z")),
                 days.stream().map(Bar::t).toList());
+        // The daily file's volume is in 1e-8 coins as well: 15,666,143.5 coins that day.
         assertEquals(15666143.5, days.get(0).volume());
+        assertEquals(0.15026716, days.get(1).volume());
+        assertEquals(3e-8, days.get(2).volume());
         // The same column on an intraday file is ignored.
         assertEquals(epoch("2026-10-01T04:02:00Z"),
                 CryptoLseRepository.parseCsv(daily.getBytes(StandardCharsets.UTF_8), "1h").get(0).t());
@@ -999,6 +1003,58 @@ class CryptoLseTests {
         } finally {
             TimeZone.setDefault(before);
         }
+    }
+
+    /**
+     * Measured on BTCUSDT, 2026-12-14 07:32-07:36 UTC, minutes both sources held: the export's
+     * candle volume is the minute's summed tick sizes x 1e8, exactly.
+     */
+    static final long[] MEASURED_RAW = {281_781_000L, 158_166_000L, 1_239_983_000L, 1_217_237_000L};
+    static final double[] MEASURED_COINS = {2.81781, 1.58166, 12.39983, 12.17237};
+
+    @Test void restCandleVolumeIsConvertedToCoinsExactly() throws Exception {
+        StringBuilder csv = new StringBuilder("time,open,high,low,close,volume,trades\n");
+        for (int i = 0; i < MEASURED_RAW.length; i++) {
+            csv.append("2026-12-14 07:3").append(2 + i).append(":00,47318.25,47352.84,47302.98,47352.84,")
+                    .append(MEASURED_RAW[i]).append(",7\n");
+        }
+        csv.append("2026-12-14 07:36:00,1,2,0.5,1.5,456606000,7\n");
+        csv.append("2026-12-14 07:37:00,1,2,0.5,1.5,456606000.0,7\n");  // a decimal point changes nothing
+        csv.append("2026-12-14 07:38:00,1,2,0.5,1.5,4.56606E8,7\n");
+        csv.append("2026-12-14 07:39:00,1,2,0.5,1.5,1,7\n");            // one hundred-millionth
+        csv.append("2026-12-14 07:40:00,1,2,0.5,1.5,0,7\n");
+        csv.append("2026-12-14 07:41:00,1,2,0.5,1.5,2100000000000000,7\n"); // 21 million coins
+        List<Bar> bars = CryptoLseRepository.parseCsv(csv.toString().getBytes(StandardCharsets.UTF_8), "1m");
+        for (int i = 0; i < MEASURED_RAW.length; i++) {
+            assertEquals(MEASURED_COINS[i], bars.get(i).volume());      // the same double, no tolerance
+            assertEquals(String.valueOf(MEASURED_COINS[i]), String.valueOf(bars.get(i).volume()));
+        }
+        assertEquals("4.56606", String.valueOf(bars.get(4).volume())); // not 4.566059999999999
+        assertEquals(4.56606, bars.get(5).volume());
+        assertEquals(4.56606, bars.get(6).volume());
+        assertEquals(1e-8, bars.get(7).volume());
+        assertEquals(0.0, bars.get(8).volume());
+        assertEquals(21_000_000.0, bars.get(9).volume());
+
+        // Every count of 1e-8 coins comes out as the double its 8-decimal spelling parses to.
+        var random = new java.util.Random(7);
+        for (int i = 0; i < 200_000; i++) {
+            long raw = random.nextLong(5_000_000_000_000L);
+            double coins = CryptoLseRepository.coinsFromRest(raw);
+            assertEquals(new java.math.BigDecimal(raw).movePointLeft(8).doubleValue(), coins);
+            assertEquals(coins, CryptoLseRepository.roundCoins(coins));
+            assertEquals(raw, Math.round(coins * 1e8));
+        }
+        assertEquals(0.0, CryptoLseRepository.coinsFromRest(Double.NaN));
+        assertEquals(0.0, CryptoLseRepository.coinsFromRest(-5));
+        assertEquals(0.0, CryptoLseRepository.coinsFromRest(Double.POSITIVE_INFINITY));
+
+        // Sums of converted minutes stay exact at 8 decimals: the measured four minutes add up to
+        // what the export would publish for the bucket (2,897,167,000 raw).
+        double sum = 0;
+        for (int i = 0; i < MEASURED_RAW.length; i++) sum += bars.get(i).volume();
+        assertEquals(28.97167, CryptoLseRepository.roundCoins(sum));
+        assertEquals(CryptoLseRepository.coinsFromRest(2_897_167_000L), CryptoLseRepository.roundCoins(sum));
     }
 
     @Test void volumeStaysAPlainJsonNumber() {

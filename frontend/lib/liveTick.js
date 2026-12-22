@@ -19,6 +19,20 @@ const INTRADAY_SECONDS = { '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3
 export const isCryptoSymbol = (symbol) => /-USD$/i.test(String(symbol ?? ''))
 
 /**
+ * The unit of a crypto bar's volume, saved with cached crypto bars. The backend
+ * once passed London Strategic Edge's candle volume through as sent (1e-8
+ * coins, 456606000 for 4.56606 BTC); it now sends coins. /since polls append to
+ * the cached bars, so a cache entry written before the change would put both
+ * units in one series: an entry without this mark is not used for crypto, and
+ * the next full fetch overwrites it. Other symbols' entries need no mark.
+ */
+export const CRYPTO_VOLUME_UNIT = 'coins'
+
+/** Whether a cached entry ({volumeUnit, ...}) may seed the chart of `symbol`. */
+export const cachedVolumeUsable = (symbol, entry) =>
+  !isCryptoSymbol(symbol) || entry?.volumeUnit === CRYPTO_VOLUME_UNIT
+
+/**
  * [start, end) in UTC epoch seconds of the bar stamped `time` on an `interval`
  * chart, or null when it can't be told. Intraday bars are stamped with their
  * start in epoch seconds (number or digit string), on the UTC grid; daily bars

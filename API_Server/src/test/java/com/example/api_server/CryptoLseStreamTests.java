@@ -303,8 +303,14 @@ class CryptoLseStreamTests {
     }
 
     static String tick(String symbol, double price, String ts) {
+        return tick(symbol, price, ts, "0.0015");
+    }
+
+    /** {@code volume} is the JSON value of the tick's volume (the trade's size in coins); null leaves the field out. */
+    static String tick(String symbol, double price, String ts, String volume) {
         return "{\"type\":\"tick\",\"symbol\":\"" + symbol + "\",\"price\":" + price + ",\"bid\":" + (price - 0.01)
-                + ",\"ask\":" + (price + 0.01) + ",\"volume\":0.0015,\"ts\":\"" + ts + "\",\"name\":\"x\",\"replay\":false}";
+                + ",\"ask\":" + (price + 0.01) + (volume == null ? "" : ",\"volume\":" + volume)
+                + ",\"ts\":\"" + ts + "\",\"name\":\"x\",\"replay\":false}";
     }
 
     // ----------------------------------------------------------- REST stub
@@ -339,7 +345,7 @@ class CryptoLseStreamTests {
                             if (rows.length() > 0) rows.append(',');
                             rows.append("{\"time\":\"").append(CSV_TIME.format(Instant.ofEpochSecond(e.getKey())))
                                     .append("\",\"open\":1.0,\"high\":3.0,\"low\":0.5,\"close\":").append(e.getValue())
-                                    .append(",\"volume\":448612000,\"trades\":7}");
+                                    .append(",\"volume\":448612000,\"trades\":7}"); // raw: 1e-8 coins
                         }
                     }
                     // A server that echoed the key in a message must not get it into our answer.
@@ -493,7 +499,7 @@ class CryptoLseStreamTests {
     }
 
     static Minute minute(String iso, double price, boolean whole) {
-        return new Minute(epoch(iso), price, price + 1, price - 1, price + 0.5, whole, true);
+        return new Minute(epoch(iso), price, price + 1, price - 1, price + 0.5, 0.1, whole, true);
     }
 
     // ------------------------------------------------------------- protocol
@@ -708,28 +714,101 @@ class CryptoLseStreamTests {
         assertTrue(live.changes() > before);
         assertEquals(List.of(
                 // The minute the connection joined part-way through: not from its start.
-                new Minute(epoch("2026-12-14T12:00:00Z"), 100, 110, 100, 110, false, true),
-                new Minute(epoch("2026-12-14T12:01:00Z"), 102, 107, 101, 101, true, true),
+                // Volume: the summed sizes of the minute's ticks (0.0015 each), late ones included.
+                new Minute(epoch("2026-12-14T12:00:00Z"), 100, 110, 100, 110, 0.0045, false, true),
+                new Minute(epoch("2026-12-14T12:01:00Z"), 102, 107, 101, 101, 0.006, true, true),
                 // No bar for 12:02: a minute without ticks is not invented.
-                new Minute(epoch("2026-12-14T12:03:00Z"), 99, 99, 99, 99, true, true)), live.minutes());
+                new Minute(epoch("2026-12-14T12:03:00Z"), 99, 99, 99, 99, 0.0015, true, true)), live.minutes());
         assertFalse(live.minutes().get(0).whole());
         assertTrue(live.minutes().get(1).whole());
         assertEquals(99, stream.lastTick("BTCUSDT").price());
 
-        // The same price again changes nothing; a new extreme does.
+        // The same price again with no size changes nothing; a new extreme does, and so does a
+        // trade at the same price (the bar's volume grows).
         long changes = live.changes();
-        conn.send(tick("BTC/USD", 99, "2026-12-14T12:03:01Z"));
+        conn.send(tick("BTC/USD", 99, "2026-12-14T12:03:01Z", null));
         await(() -> seen(stream, "BTCUSDT") == 9, "repeat");
         assertEquals(changes, stream.minutes("BTCUSDT").changes());
         conn.send(tick("BTC/USD", 98, "2026-12-14T12:03:02Z"));
         await(() -> seen(stream, "BTCUSDT") == 10, "new low");
         assertTrue(stream.minutes("BTCUSDT").changes() > changes);
+        long afterLow = stream.minutes("BTCUSDT").changes();
+        conn.send(tick("BTC/USD", 98, "2026-12-14T12:03:03Z"));
+        await(() -> seen(stream, "BTCUSDT") == 11, "same price, more volume");
+        assertTrue(stream.minutes("BTCUSDT").changes() > afterLow);
+        assertEquals(0.0045, stream.minutes("BTCUSDT").minutes().get(2).volume());
 
-        // Tick volume is only observed (per minute, raw), never put into a bar.
+        // The status page shows the tick volumes as sent beside what the bar carries.
         @SuppressWarnings("unchecked")
         var volume = ((List<Map<String, Object>>) pairStatus(stream, "BTCUSDT").get("tickVolumeByMinute")).get(0);
-        assertEquals(3, volume.get("ticks"));
+        assertEquals(4, volume.get("ticks"));
+        assertEquals(1, volume.get("volumeMissing"));
         assertEquals(0.0045, (Double) volume.get("volumeSum"), 1e-12);
+        assertEquals(0.0045, volume.get("barVolume"));
+    }
+
+    @Test void aLiveBarsVolumeIsTheSumOfItsTicksSizesInCoins() {
+        clock = new TestClock("2026-12-14T07:33:30Z");
+        var stream = stream();
+        Conn conn = connected(stream);
+        conn.send(tick("BTC/USD", 47300, "2026-12-14T07:31:50Z")); // the minute the stream joined
+        // 07:32, as measured: sizes that add up to 2.81781 BTC; the export published 281781000.
+        String[] sizes = {"0.5", "0.00001", "1.2", "0.11779", "\"1.00001\""}; // a number sent as a string counts
+        double price = 47318.25;
+        int sent = 1;
+        for (String size : sizes) conn.send(tick("BTC/USD", price + sent, "2026-12-14T07:32:0" + sent++ + "Z", size));
+        // No usable size: the tick adds no volume, and its price still makes the bar's high and close.
+        for (String size : new String[]{null, "null", "\"\"", "\"abc\"", "\"NaN\"", "-0.5", "0", "\"Infinity\""}) {
+            conn.send(tick("BTC/USD", price + 100 + sent, "2026-12-14T07:32:" + (10 + sent++) + "Z", size));
+        }
+        int expected = sent;
+        await(() -> seen(stream, "BTCUSDT") == expected, "ticks");
+
+        Minute minute = stream.minutes("BTCUSDT").minutes().get(1);
+        assertEquals(epoch("2026-12-14T07:32:00Z"), minute.t());
+        assertEquals(2.81781, minute.volume()); // exactly, no float noise
+        assertEquals(CryptoLseRepository.coinsFromRest(281_781_000L), minute.volume());
+        assertEquals(price + 100 + sent - 1, minute.high());
+        assertEquals(price + 100 + sent - 1, minute.close());
+        assertEquals(price + 1, minute.open());
+        assertEquals(14L, pairStatus(stream, "BTCUSDT").get("ticks")); // every tick was taken
+    }
+
+    /** The minutes measured on 2026-12-14 (see CryptoLseTests): raw export volume and the tick sum in coins. */
+    @Test void aBucketFoldedFromRestAndLiveMinutesHasTheVolumeTheExportPublishesForIt() {
+        long[] raw = CryptoLseTests.MEASURED_RAW;
+        double[] coins = CryptoLseTests.MEASURED_COINS;
+        long t0 = epoch("2026-12-14T07:30:00Z");
+        // REST 1m: 07:29 .. 07:33 (07:30 and 07:31 carry 456606000 and 1 raw); 07:33 is its last bar.
+        List<Bar> restMinutes = List.of(
+                new Bar(t0 - 60, 1, 2, 0.5, 1.5, CryptoLseRepository.coinsFromRest(999)),
+                new Bar(t0, 10, 12, 9, 11, CryptoLseRepository.coinsFromRest(456_606_000L)),
+                new Bar(t0 + 60, 11, 13, 10, 12, CryptoLseRepository.coinsFromRest(1)),
+                new Bar(t0 + 120, 12, 14, 11, 13, CryptoLseRepository.coinsFromRest(raw[0])),
+                new Bar(t0 + 180, 13, 15, 12, 14, CryptoLseRepository.coinsFromRest(5))); // still forming when read
+        // Live: 07:32 .. 07:34, whole, with the measured tick sums.
+        List<Minute> minutes = List.of(
+                new Minute(t0 + 120, 12, 14, 11, 13, coins[0], true, true),
+                new Minute(t0 + 180, 13, 15, 12, 14, coins[1], true, true),
+                new Minute(t0 + 240, 14, 16, 13, 15, coins[2], true, true));
+        List<Bar> folded = CryptoLseRepository.foldLive(minutes, restMinutes, t0 - 300, 300);
+        // 07:30, 07:31, 07:32 from REST (final), 07:33 and 07:34 live: the raw volumes add up to
+        // what the export's own 5m candle would carry.
+        long published = 456_606_000L + 1 + raw[0] + raw[1] + raw[2];
+        assertEquals(List.of(new Bar(t0, 10, 16, 9, 15, CryptoLseRepository.coinsFromRest(published), true)), folded);
+        assertEquals("21.36536001", String.valueOf(folded.get(0).volume()));
+
+        // An hour of live minutes whose sizes do not add up cleanly in binary still does at 8 decimals.
+        List<Minute> hour = new ArrayList<>();
+        long units = 0;
+        for (int i = 0; i < 60; i++) {
+            long u = 10_000_001L * (i + 1) + 7;
+            units += u;
+            hour.add(new Minute(t0 + 1_800 + 60L * i, 1, 2, 0.5, 1.5, CryptoLseRepository.coinsFromRest(u), true, true));
+        }
+        List<Bar> hourly = CryptoLseRepository.foldLive(hour, List.of(), t0, 3_600);
+        assertEquals(1, hourly.size());
+        assertEquals(CryptoLseRepository.coinsFromRest(units), hourly.get(0).volume());
     }
 
     @Test void onlyAboutThreeDaysOfMinutesAreKept() {
@@ -959,7 +1038,7 @@ class CryptoLseStreamTests {
         assertEquals(epoch("2026-12-14T12:05:30Z"), stream.lastTick("BTCUSDT").epochSeconds());
         var minutes = stream.minutes("BTCUSDT").minutes();
         assertEquals(2, minutes.size()); // no 12:07 bar
-        assertEquals(new Minute(epoch("2026-12-14T12:05:00Z"), 101, 102, 101, 102, true, true), minutes.get(1));
+        assertEquals(new Minute(epoch("2026-12-14T12:05:00Z"), 101, 102, 101, 102, 0.003, true, true), minutes.get(1));
 
         // Within the few seconds a clock may be off, a tick can open the next minute early; ticks
         // of the current minute are still placed (the allowance is far below a minute).
@@ -1106,8 +1185,9 @@ class CryptoLseStreamTests {
         assertEquals(12, merged.bars().size());
         assertEquals(cold.bars(), merged.bars().subList(0, 10)); // REST bars untouched
         // Twelve hours without a bar between them: nothing interpolated, nothing invented.
-        assertEquals(List.of(new Bar(epoch("2026-12-14T11:59:00Z"), 50, 52, 50, 52, 0, true),
-                new Bar(epoch("2026-12-14T12:00:00Z"), 51, 51, 51, 51, 0, true)), merged.bars().subList(10, 12));
+        // A live bar's volume is the sum of its ticks' sizes, in coins.
+        assertEquals(List.of(new Bar(epoch("2026-12-14T11:59:00Z"), 50, 52, 50, 52, 0.003, true),
+                new Bar(epoch("2026-12-14T12:00:00Z"), 51, 51, 51, 51, 0.0015, true)), merged.bars().subList(10, 12));
         assertNotEquals(cold.version(), merged.version());
         assertEquals(merged.version(), repo.read("BTC-USD", "1m", from).version());
         // A /since read sees the same tail.
@@ -1119,10 +1199,16 @@ class CryptoLseStreamTests {
         await(() -> seen(stream, "BTCUSDT") == 5, "tick");
         Series moved = repo.read("BTC-USD", "1m", from);
         assertNotEquals(merged.version(), moved.version());
-        assertEquals(new Bar(epoch("2026-12-14T12:00:00Z"), 51, 53, 51, 53, 0, true), moved.bars().get(11));
-        conn.send(tick("BTC/USD", 53, "2026-12-14T12:00:21Z")); // same price: same bars, same version
+        assertEquals(new Bar(epoch("2026-12-14T12:00:00Z"), 51, 53, 51, 53, 0.003, true), moved.bars().get(11));
+        conn.send(tick("BTC/USD", 53, "2026-12-14T12:00:21Z", null)); // same price, no size: same bars, same version
         await(() -> seen(stream, "BTCUSDT") == 6, "tick");
         assertEquals(moved.version(), repo.read("BTC-USD", "1m", from).version());
+        conn.send(tick("BTC/USD", 53, "2026-12-14T12:00:22Z")); // a trade at the same price: the volume moved
+        await(() -> seen(stream, "BTCUSDT") == 7, "tick");
+        Series traded = repo.read("BTC-USD", "1m", from);
+        assertNotEquals(moved.version(), traded.version());
+        assertEquals(new Bar(epoch("2026-12-14T12:00:00Z"), 51, 53, 51, 53, 0.0045, true), traded.bars().get(11));
+        moved = traded;
 
         // The export catches up with 11:59 only: REST wins there, the live 12:00 bar stays on top.
         publish("BTCUSDT/1m", 60, "2026-12-14T11:59:00Z", "2026-12-14T11:59:00Z", 7.0);
@@ -1132,7 +1218,7 @@ class CryptoLseStreamTests {
         Bar rest = caught.bars().get(10);
         assertEquals(epoch("2026-12-14T11:59:00Z"), rest.t());
         assertEquals(7.0, rest.close());
-        assertEquals(448_612_000, rest.volume());
+        assertEquals(4.48612, rest.volume()); // the export's 448612000, in coins
         assertFalse(rest.live());
         assertTrue(caught.bars().get(11).live());
         assertNotEquals(moved.version(), caught.version());
@@ -1155,7 +1241,10 @@ class CryptoLseStreamTests {
         assertEquals("2026-12-14T11:59:00Z", same.get(0).get("minute"));
         assertEquals(List.of(1.0, 3.0, 0.5, 7.0), same.get(0).get("restOhlc"));
         assertEquals(List.of(50.0, 52.0, 50.0, 52.0), same.get(0).get("liveOhlc"));
-        assertEquals(448_612_000.0, same.get(0).get("restVolume"));
+        assertEquals(4.48612, same.get(0).get("restVolume"));
+        assertEquals(448_612_000L, same.get(0).get("restVolumeRaw"));
+        assertEquals(0.003, same.get(0).get("liveVolume"));
+        assertEquals(false, same.get(0).get("volumeMatches"));
         assertEquals(2L, same.get(0).get("ticks"));
         assertEquals(0.003, (Double) same.get(0).get("tickVolumeSum"), 1e-12);
         assertNoSecretLogged();
@@ -1209,7 +1298,8 @@ class CryptoLseStreamTests {
             minutes.add(minute("2026-12-14T" + t + ":00Z", 100 + minutes.size(), true));
         }
         // Only the forming bucket 12:00 is covered from its start: open of 12:00, close of 12:02.
-        assertEquals(List.of(new Bar(epoch("2026-12-14T12:00:00Z"), 104, 107, 103, 106.5, 0, true)),
+        // Its volume is the three minutes' (0.1 each), without float noise.
+        assertEquals(List.of(new Bar(epoch("2026-12-14T12:00:00Z"), 104, 107, 103, 106.5, 0.3, true)),
                 CryptoLseRepository.foldLive(minutes, List.of(), restLast, 300));
 
         // With the REST 1m series holding 11:55 as a final bar, the 11:55 bucket is REST + live, exactly.
@@ -1219,7 +1309,8 @@ class CryptoLseStreamTests {
         assertEquals(2, folded.size());
         // 11:55 from REST (final: REST has moved past it); 11:56 is REST's last bar, possibly still
         // forming when it was read, so the whole live minute is used for it instead.
-        assertEquals(new Bar(epoch("2026-12-14T11:55:00Z"), 90, 104, 89, 103.5, 0, true), folded.get(0));
+        // Volume: REST's 5.0 for 11:55 plus four live minutes of 0.1, all in coins.
+        assertEquals(new Bar(epoch("2026-12-14T11:55:00Z"), 90, 104, 89, 103.5, 5.4, true), folded.get(0));
         // Without a live 11:56 the REST series' own last bar is not trusted, and the bucket is left out.
         assertEquals(1, CryptoLseRepository.foldLive(minutes.subList(1, minutes.size()), restMinutes, restLast, 300).size());
 
@@ -1278,7 +1369,7 @@ class CryptoLseStreamTests {
         Series merged = repo.read("BTC-USD", "5m", from);
         assertEquals(13, merged.bars().size());
         assertEquals(cold.bars(), merged.bars().subList(0, 12));
-        assertEquals(new Bar(epoch("2026-12-14T12:05:00Z"), 62, 64, 62, 64, 0, true), merged.bars().get(12));
+        assertEquals(new Bar(epoch("2026-12-14T12:05:00Z"), 62, 64, 62, 64, 0.0045, true), merged.bars().get(12));
         assertNotEquals(cold.version(), merged.version());
         // The daily and hourly series get nothing from a stream that began inside their bucket.
         publish("BTCUSDT/1h", 3_600, "2026-12-13T20:00:00Z", "2026-12-13T23:00:00Z", 1.0);
@@ -1295,10 +1386,10 @@ class CryptoLseStreamTests {
         long t0 = epoch("2026-12-13T23:30:00Z");
         List<Bar> bars = new ArrayList<>();
         for (int i = 0; i < 6; i++) bars.add(new Bar(t0 + 300L * i, 10, 12, 9, 11, 2.5)); // REST 23:30 .. 23:55
-        bars.add(new Bar(epoch("2026-12-14T12:05:00Z"), 50, 55, 49, 51, 0, true)); // live; 12:00 is missing
-        bars.add(new Bar(epoch("2026-12-14T12:10:00Z"), 51, 56, 50, 52, 0, true));
-        bars.add(new Bar(epoch("2026-12-14T12:15:00Z"), 52, 57, 51, 53, 0, true)); // the forming 15m bucket, from its start
-        bars.add(new Bar(epoch("2026-12-14T12:20:00Z"), 53, 58, 52, 54, 0, true));
+        bars.add(new Bar(epoch("2026-12-14T12:05:00Z"), 50, 55, 49, 51, 1, true)); // live; 12:00 is missing
+        bars.add(new Bar(epoch("2026-12-14T12:10:00Z"), 51, 56, 50, 52, 1, true));
+        bars.add(new Bar(epoch("2026-12-14T12:15:00Z"), 52, 57, 51, 53, 0.1, true)); // the forming 15m bucket, from its start
+        bars.add(new Bar(epoch("2026-12-14T12:20:00Z"), 53, 58, 52, 54, 0.2, true));
         when(crypto.findBars(eq("BTC-USD"), eq("5m"), any())).thenReturn(bars);
 
         HistoricalDataResponse response = service.getHistoricalData("BTC-USD", "5d", "15m");
@@ -1313,7 +1404,7 @@ class CryptoLseStreamTests {
         assertEquals(58, forming.getHigh());
         assertEquals(51, forming.getLow());
         assertEquals(54, forming.getClose());
-        assertEquals(0, forming.getVolume().doubleValue());
+        assertEquals(0.3, forming.getVolume()); // the live bars' volumes summed, at 8 decimals
         // The response says how many bars at its end are live-built, so the client re-reads them.
         assertEquals(1, response.getLiveBars());
         assertTrue(JSON.writeValueAsString(response).contains("\"liveBars\":1"));
@@ -1506,6 +1597,9 @@ class CryptoLseStreamTests {
         assertEquals(200, preview.get("httpStatus"));
         assertEquals(10, preview.get("rows"));
         assertEquals("2026-12-13 23:59:00", preview.get("lastRowTime"));
+        // The row is shown as LSE sent it; its volume is labelled raw, with the coins beside it.
+        assertEquals(448_612_000L, ((Number) preview.get("lastRowVolumeRaw")).longValue());
+        assertEquals(4.48612, preview.get("lastRowVolumeCoins"));
         assertEquals("[redacted]", preview.get("message")); // the stub echoed the key there
         Map<String, Object> daily = (Map<String, Object>) ((Map<String, Object>) probe.get("lsePreview")).get("1d");
         assertEquals("2026-12-13 00:00:00", daily.get("lastRowTime"));

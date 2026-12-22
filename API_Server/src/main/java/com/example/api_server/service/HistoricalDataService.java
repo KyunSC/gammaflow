@@ -613,8 +613,8 @@ public class HistoricalDataService {
      * only when it is exact: its stored bars run without a hole from the bucket's start, and to
      * its end unless it is the newest bucket (still forming). Otherwise the bucket is left out,
      * so the hole between where the REST export ends and where the stream began stays a hole
-     * instead of becoming a bar made from part of its time. Such a bar has volume 0, like the
-     * live bars in it. Buckets of REST bars only are built as before.
+     * instead of becoming a bar made from part of its time. Volume is the sum of the bucket's
+     * bars at 8 decimals; REST and live bars are both in coins.
      */
     private List<CryptoLseRepository.Bar> aggregateCrypto(List<CryptoLseRepository.Bar> bars,
                                                               String stored, String requested) {
@@ -646,7 +646,7 @@ public class HistoricalDataService {
             if (live && !exactBucket(group, entry.getKey(), storedWidth, bucketWidth, newest)) continue;
             double high = group.stream().mapToDouble(CryptoLseRepository.Bar::high).max().orElse(0);
             double low = group.stream().mapToDouble(CryptoLseRepository.Bar::low).min().orElse(0);
-            double volume = live ? 0 : roundCoins(group.stream().mapToDouble(CryptoLseRepository.Bar::volume).sum());
+            double volume = CryptoLseRepository.roundCoins(group.stream().mapToDouble(CryptoLseRepository.Bar::volume).sum());
             result.add(new CryptoLseRepository.Bar(entry.getKey(), group.get(0).open(), high, low,
                     group.get(group.size() - 1).close(), volume, live));
         }
@@ -662,11 +662,6 @@ public class HistoricalDataService {
             expected += storedWidth;
         }
         return forming || expected == start + bucketWidth;
-    }
-
-    /** Coin volumes are fractional; 8 decimals (one satoshi) keeps float noise out of the summed JSON. */
-    private static double roundCoins(double volume) {
-        return Math.rint(volume * 1e8) / 1e8;
     }
 
     /** Same rule as {@link #filterByPeriod}: the period is counted back from the most recent bar. */

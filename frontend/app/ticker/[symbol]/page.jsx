@@ -15,7 +15,7 @@ import DrawingsInspector from '../../../components/DrawingsInspector'
 import { DEFAULT_CHART_COLORS, CHART_COLORS_STORAGE_KEY, DEFAULT_TIMEZONE, TIMEZONE_STORAGE_KEY } from '../../../components/chartDefaults'
 import { INDICATORS_STORAGE_KEY, INDICATOR_OVERRIDES_STORAGE_KEY } from '../../../components/indicators'
 import { SIMULATED_LABEL, SIMULATED_HINT, isSimulated, sameSource } from '../../../lib/simulatedData'
-import { canPaintLiveTick, liveBarCount, sinceAnchorIndex, storedBars } from '../../../lib/liveTick'
+import { CRYPTO_VOLUME_UNIT, cachedVolumeUsable, canPaintLiveTick, isCryptoSymbol, liveBarCount, sinceAnchorIndex, storedBars } from '../../../lib/liveTick'
 import { DATA_SOURCE } from '../../../lib/dataSource.mjs'
 import { sweepLegacyCaches } from '../../../lib/legacyCacheSweep.mjs'
 
@@ -33,6 +33,8 @@ const readHistoricalCache = (key) => {
     const parsed = JSON.parse(raw)
     if (!parsed || !Array.isArray(parsed.data) || parsed.data.length === 0) return null
     if (Date.now() - (parsed.savedAt || 0) > HISTORICAL_CACHE_MAX_AGE_MS) return null
+    // Keys start with the symbol. Crypto bars cached in the old volume unit are not used.
+    if (!cachedVolumeUsable(key.split('|')[0], parsed)) return null
     return parsed
   } catch { return null }
 }
@@ -44,6 +46,7 @@ const writeHistoricalCache = (key, data, lastFetched, simulated = false) => {
       data,
       lastFetched: lastFetched ?? null,
       simulated: simulated === true,
+      ...(isCryptoSymbol(key.split('|')[0]) ? { volumeUnit: CRYPTO_VOLUME_UNIT } : {}),
       savedAt: Date.now(),
     }))
   } catch { /* quota exceeded — ignore */ }

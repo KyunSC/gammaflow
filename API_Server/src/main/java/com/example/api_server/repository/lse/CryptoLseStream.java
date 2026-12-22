@@ -51,8 +51,9 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>What is kept, per pair: the last tick, and UTC one-minute bars built from the ticks' own
  * timestamps (about three days of them). Nothing is invented: a minute without ticks has no bar,
  * and each bar remembers whether it was seen from its first second ({@code fromStart}) and whether
- * the connection held until a later bar began ({@code unbroken}). Tick volume has no documented
- * unit, so it is only counted for the status page and never put into a bar.
+ * the connection held until a later bar began ({@code unbroken}). A tick's {@code volume} is that
+ * trade's size in coins (per trade, not cumulative: measured 2026-12-14, a minute's summed tick
+ * volume x 1e8 is the export candle's volume exactly), so a bar's volume is the sum of its ticks'.
  *
  * <p>Lifecycle: nothing is connected until the first crypto request ({@link #touch}); the socket
  * is closed again once no crypto request has arrived for {@link #IDLE_MILLIS}, and on shutdown.
@@ -76,9 +77,14 @@ public class CryptoLseStream {
      * One UTC minute built from ticks; {@code t} is the epoch second of its start.
      * {@code fromStart}: an earlier minute was already streaming on the same connection, so the
      * open is the minute's first trade. {@code unbroken}: no disconnect while it was the newest bar.
+     * {@code volume}: the summed sizes of its trades, in coins at 8 decimals.
      */
-    public record Minute(long t, double open, double high, double low, double close,
+    public record Minute(long t, double open, double high, double low, double close, double volume,
                          boolean fromStart, boolean unbroken) {
+        public Minute(long t, double open, double high, double low, double close, boolean fromStart, boolean unbroken) {
+            this(t, open, high, low, close, 0, fromStart, unbroken);
+        }
+
         /** Exact as far as the feed tells: usable as part of a coarser bar. */
         public boolean whole() {
             return fromStart && unbroken;
@@ -142,7 +148,9 @@ public class CryptoLseStream {
         long firstMillis, lastMillis;
         boolean fromStart;
         boolean broken;
-        // Raw tick volume, observed only (unit and meaning are not documented).
+        /** Summed trade sizes in coins; a tick without a usable size adds nothing. */
+        double coins;
+        // Tick volume as sent, for the status page.
         int ticks, volumeMissing;
         double volumeSum, volumeFirst = Double.NaN, volumeLast = Double.NaN, volumeMin = Double.NaN, volumeMax = Double.NaN;
         boolean volumeNonDecreasing = true, volumeIntegers = true;
@@ -385,7 +393,7 @@ public class CryptoLseStream {
             if (p.minutes.isEmpty()) return new Live(List.of(), p.changes);
             List<Minute> out = new ArrayList<>(p.minutes.size());
             for (Building b : p.minutes.values()) {
-                out.add(new Minute(b.t, b.open, b.high, b.low, b.close, b.fromStart, !b.broken));
+                out.add(new Minute(b.t, b.open, b.high, b.low, b.close, CryptoLseRepository.roundCoins(b.coins), b.fromStart, !b.broken));
             }
             return new Live(out, p.changes);
         }
@@ -958,6 +966,13 @@ public class CryptoLseStream {
                     changed = true;
                 }
             }
+            // The trade's size in coins. A missing, non-numeric or negative size adds nothing;
+            // the tick's price still counts.
+            double size = number(message.get("volume"));
+            if (Double.isFinite(size) && size > 0) {
+                bar.coins += size;
+                changed = true;
+            }
             observeVolume(bar, message.get("volume"));
             if (p.last == null || millis >= p.last.epochMillis()) {
                 p.last = new Tick(price, Math.floorDiv(millis, 1000L), millis);
@@ -972,7 +987,7 @@ public class CryptoLseStream {
         }
     }
 
-    /** Statistics only: what tick volume means is not documented, so no bar carries it. */
+    /** Statistics of the tick volumes as sent, for the status page; the bar's own volume is {@code coins}. */
     private static void observeVolume(Building bar, JsonNode node) {
         bar.ticks++;
         double v = number(node);
@@ -1051,7 +1066,7 @@ public class CryptoLseStream {
                     row.put("firstLiveMinute", iso(p.minutes.firstKey() * 1000));
                     row.put("lastLiveMinute", iso(p.minutes.lastKey() * 1000));
                 }
-                // Raw tick volume per minute, to judge what the field means. Observation only.
+                // Tick volume per minute as sent (trade sizes in coins); barVolume is what the bar carries.
                 List<Map<String, Object>> volume = new ArrayList<>();
                 int shown = 0;
                 for (Building b : p.minutes.descendingMap().values()) {
@@ -1061,6 +1076,7 @@ public class CryptoLseStream {
                     v.put("fromStart", b.fromStart);
                     v.put("unbroken", !b.broken);
                     v.put("ticks", b.ticks);
+                    v.put("barVolume", CryptoLseRepository.roundCoins(b.coins));
                     v.put("volumeMissing", b.volumeMissing);
                     v.put("volumeSum", b.volumeSum);
                     v.put("volumeFirst", finite(b.volumeFirst));
@@ -1092,9 +1108,9 @@ public class CryptoLseStream {
     }
 
     /**
-     * The whole live minutes of a pair with their raw tick volume (minute start -> {ticks, volume
-     * sum, first volume, last volume, open, high, low, close}), for comparing with the REST candle
-     * of the same minute once the export has it.
+     * The whole live minutes of a pair with their tick volume as sent (minute start -> {ticks,
+     * volume sum, first volume, last volume, open, high, low, close, bar volume in coins}), for
+     * comparing with the REST candle of the same minute once the export has it.
      */
     public Map<Long, double[]> tickVolumeByMinute(String pair) {
         Pair p = pairs.get(pair);
@@ -1102,7 +1118,8 @@ public class CryptoLseStream {
         if (p == null) return out;
         synchronized (p) {
             for (Building b : p.minutes.values()) {
-                if (b.fromStart && !b.broken) out.put(b.t, new double[]{b.ticks, b.volumeSum, b.volumeFirst, b.volumeLast, b.open, b.high, b.low, b.close});
+                if (b.fromStart && !b.broken) out.put(b.t, new double[]{b.ticks, b.volumeSum, b.volumeFirst, b.volumeLast, b.open, b.high, b.low, b.close,
+                        CryptoLseRepository.roundCoins(b.coins)});
             }
         }
         return out;

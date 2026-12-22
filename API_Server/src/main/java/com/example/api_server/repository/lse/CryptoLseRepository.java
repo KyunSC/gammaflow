@@ -76,10 +76,12 @@ import tools.jackson.databind.json.JsonMapper;
 public class CryptoLseRepository {
 
     /**
-     * One bar; {@code t} is the UTC epoch second of the bar start. Volume is in coins, so fractional.
-     * {@code live} marks a bar built (wholly or partly) from the live tick stream instead of the REST
-     * export: its volume is 0 (tick volume has no documented unit) and it is replaced by the REST
-     * bar as soon as the export has one for that time.
+     * One bar; {@code t} is the UTC epoch second of the bar start. Volume is in coins, so fractional
+     * (8 decimals): the export's candle volume is converted in {@link #parseCsv}, see
+     * {@link #coinsFromRest}. {@code live} marks a bar built (wholly or partly) from the live tick
+     * stream instead of the REST export: its volume is the sum of its trades' sizes (plus the REST
+     * minutes folded into it), and it is replaced by the REST bar as soon as the export has one for
+     * that time.
      */
     public record Bar(long t, double open, double high, double low, double close, double volume, boolean live) {
         public Bar(long t, double open, double high, double low, double close, double volume) {
@@ -98,6 +100,27 @@ public class CryptoLseRepository {
     }
 
     public static final Set<String> INTERVALS = Set.of("1m", "5m", "1h", "1d");
+
+    /**
+     * LSE's crypto candle volume counts hundred-millionths of a coin ("sizes in hundred-millionths
+     * of a coin" in its crypto docs). Measured 2026-12-14 on BTCUSDT minutes held by both sources:
+     * candle volume = the minute's summed tick sizes x 1e8, exactly (281781000 for 2.81781 BTC).
+     */
+    public static final double REST_VOLUME_UNITS_PER_COIN = 1e8;
+
+    /**
+     * An export candle's volume in coins. The raw number is a count of 1e-8 coins, so it is made
+     * whole first and the one division is exact to the nearest double: 456606000 gives 4.56606.
+     */
+    public static double coinsFromRest(double rawVolume) {
+        if (!Double.isFinite(rawVolume) || rawVolume <= 0) return 0;
+        return Math.rint(rawVolume) / REST_VOLUME_UNITS_PER_COIN;
+    }
+
+    /** A coin amount at 8 decimals (one hundred-millionth), which keeps float noise out of sums. */
+    public static double roundCoins(double coins) {
+        return Math.rint(coins * 1e8) / 1e8;
+    }
     public static final String DEFAULT_BASE_URL = "https://download.londonstrategicedge.com";
     /** The pairs the frontend offers; {@code crypto.lse.symbols} replaces the list. */
     public static final String DEFAULT_SYMBOLS = "BTC-USD,ETH-USD,SOL-USD";
@@ -441,7 +464,7 @@ public class CryptoLseRepository {
                 // close are those of the moment the stream stopped. While it is still the newest
                 // minute it is shown, as any forming bar is.
                 if (m.t() > restLast && m.fromStart() && (m.unbroken() || m.t() == newest)) {
-                    out.add(new Bar(m.t(), m.open(), m.high(), m.low(), m.close(), 0, true));
+                    out.add(new Bar(m.t(), m.open(), m.high(), m.low(), m.close(), m.volume(), true));
                 }
             }
             return out;
@@ -458,7 +481,9 @@ public class CryptoLseRepository {
      * there, where the end is the bucket's last minute, or the newest live minute for the bucket
      * still forming. A minute is taken from the REST 1m series when that series has moved past it
      * (so the bar is final), otherwise from a live minute that was streamed whole. One missing
-     * minute and the bucket is left out; later buckets are judged on their own. Volume is 0.
+     * minute and the bucket is left out; later buckets are judged on their own. Volume is the sum
+     * of those minutes, REST and live alike in coins, at 8 decimals: what the export publishes for
+     * the bucket once it has it, given the same trades.
      */
     public static List<Bar> foldLive(List<CryptoLseStream.Minute> minutes, List<Bar> restMinutes, long restLast, long width) {
         if (minutes.isEmpty()) return List.of();
@@ -476,7 +501,7 @@ public class CryptoLseRepository {
         List<Bar> out = new ArrayList<>(buckets.size());
         for (long bucket : buckets) {
             long end = newest >= bucket && newest < bucket + width ? newest : bucket + width - 60;
-            double open = 0, high = Double.NEGATIVE_INFINITY, low = Double.POSITIVE_INFINITY, close = 0;
+            double open = 0, high = Double.NEGATIVE_INFINITY, low = Double.POSITIVE_INFINITY, close = 0, volume = 0;
             boolean exact = true;
             for (long t = bucket; t <= end; t += 60) {
                 double o, h, l, c;
@@ -486,6 +511,7 @@ public class CryptoLseRepository {
                     h = stored.high();
                     l = stored.low();
                     c = stored.close();
+                    volume += stored.volume();
                 } else {
                     CryptoLseStream.Minute m = whole.get(t);
                     if (m == null) {
@@ -496,13 +522,14 @@ public class CryptoLseRepository {
                     h = m.high();
                     l = m.low();
                     c = m.close();
+                    volume += m.volume();
                 }
                 if (t == bucket) open = o;
                 high = Math.max(high, h);
                 low = Math.min(low, l);
                 close = c;
             }
-            if (exact) out.add(new Bar(bucket, open, high, low, close, 0, true));
+            if (exact) out.add(new Bar(bucket, open, high, low, close, roundCoins(volume), true));
         }
         return out;
     }
@@ -875,9 +902,11 @@ public class CryptoLseRepository {
 
     /**
      * The newest minutes that have both a final REST candle and a whole live minute, side by side:
-     * prices (is the stream's symbol the same instrument as the export's?) and the candle's volume
-     * beside the raw tick volumes of that minute (what does tick volume mean?). Observation only;
-     * it can only fill once the export has caught up with minutes the stream was connected for.
+     * prices (is the stream's symbol the same instrument as the export's?) and volumes. Both
+     * volumes are in coins: {@code restVolume} is the candle's converted volume ({@code
+     * restVolumeRaw} is the number LSE sent, in 1e-8 coins), {@code liveVolume} the sum of the
+     * minute's trade sizes. Observation only; it can only fill once the export has caught up with
+     * minutes the stream was connected for.
      */
     private List<Map<String, Object>> sameMinutes(String pair, List<Bar> restMinutes) {
         List<Map<String, Object>> out = new ArrayList<>();
@@ -896,6 +925,9 @@ public class CryptoLseRepository {
             row.put("restOhlc", List.of(rest.open(), rest.high(), rest.low(), rest.close()));
             row.put("liveOhlc", List.of(v[4], v[5], v[6], v[7]));
             row.put("restVolume", rest.volume());
+            row.put("restVolumeRaw", Math.round(rest.volume() * REST_VOLUME_UNITS_PER_COIN));
+            row.put("liveVolume", v[8]);
+            row.put("volumeMatches", rest.volume() == v[8]);
             row.put("ticks", (long) v[0]);
             row.put("tickVolumeSum", v[1]);
             row.put("tickVolumeFirst", Double.isFinite(v[2]) ? v[2] : null);
@@ -964,7 +996,13 @@ public class CryptoLseRepository {
                     preview.put("firstRowTime", shown(first.get("time")));
                     preview.put("lastRowTime", shown(last.get("time")));
                     if (last.get("date") != null) preview.put("lastRowDate", shown(last.get("date")));
+                    // The row as LSE sent it: its volume is raw (1e-8 coins), not what bars carry.
                     preview.put("lastRow", shown(last));
+                    JsonNode rawVolume = last.get("volume");
+                    if (rawVolume != null && rawVolume.isNumber()) {
+                        preview.put("lastRowVolumeRaw", rawVolume.numberValue());
+                        preview.put("lastRowVolumeCoins", coinsFromRest(rawVolume.doubleValue()));
+                    }
                     JsonNode date = last.get("date"), time = last.get("time");
                     if ("1d".equals(interval) && date != null && date.isString()) newest = parseDate(date.asString().trim());
                     if (newest == null && time != null && time.isString()) {
@@ -1210,7 +1248,9 @@ public class CryptoLseRepository {
 
     /**
      * Parses an LSE candle CSV. Columns are found by header name ({@code time, open, high, low,
-     * close, volume}; {@code trades} and anything else is ignored). {@code time} is a UTC
+     * close, volume}; {@code trades} and anything else is ignored). The file's volume is in 1e-8
+     * coins and every bar leaves here in coins ({@link #coinsFromRest}); this is the only place
+     * the export's unit is known, everything downstream sees coins. {@code time} is a UTC
      * {@code YYYY-MM-DD HH:MM:SS}, optionally with a fraction, a T or a trailing Z. Daily files
      * carry the session's {@code date} as well, and a daily bar is stamped with that date at
      * 00:00 UTC whatever its time says. Rows that do not parse to finite numbers are skipped; the
@@ -1252,8 +1292,7 @@ public class CryptoLseRepository {
                     || !Double.isFinite(o) || !Double.isFinite(h) || !Double.isFinite(l) || !Double.isFinite(c)) {
                 continue;
             }
-            double v = volume < 0 ? 0 : number(cell(row, volume));
-            if (!Double.isFinite(v) || v < 0) v = 0;
+            double v = volume < 0 ? 0 : coinsFromRest(number(cell(row, volume)));
             bars.put(t, new Bar(t, o, h, l, c, v));
         }
         return List.copyOf(bars.values());

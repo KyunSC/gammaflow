@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createJiti } from 'jiti'
 
 const jiti = createJiti(import.meta.url)
-const { barBucket, tickInBar, canPaintLiveTick, isCryptoSymbol, liveBarCount, sinceAnchorIndex, storedBars } = await jiti.import('./liveTick.js')
+const { barBucket, tickInBar, canPaintLiveTick, isCryptoSymbol, liveBarCount, sinceAnchorIndex, storedBars, CRYPTO_VOLUME_UNIT, cachedVolumeUsable } = await jiti.import('./liveTick.js')
 const M = await jiti.import('./synthetic/market.js')
 
 const at = (iso) => Date.parse(iso) / 1000
@@ -184,4 +184,17 @@ test('when the stored candles catch up, the hole is filled and the live-built ba
   })
   assert.deepEqual(state.bars.map(b => b.time), ['60', '120', '180', '240', '300', '360'])
   assert.equal(state.liveCount, 0)
+})
+
+test('crypto bars cached before volume was in coins are not reused', () => {
+  // Written before the change: no unit mark, volume in 1e-8 coins.
+  const old = { data: [{ time: '60', volume: 456606000 }], savedAt: 1 }
+  assert.equal(cachedVolumeUsable('BTC-USD', old), false)
+  assert.equal(cachedVolumeUsable('eth-usd', old), false)
+  assert.equal(cachedVolumeUsable('BTC-USD', { ...old, volumeUnit: 'satoshi' }), false)
+  assert.equal(cachedVolumeUsable('BTC-USD', null), false)
+  assert.equal(cachedVolumeUsable('BTC-USD', { data: [{ time: '60', volume: 4.56606 }], volumeUnit: CRYPTO_VOLUME_UNIT }), true)
+  // Every other symbol's entries are used as before, mark or no mark.
+  assert.equal(cachedVolumeUsable('NQ=F', old), true)
+  assert.equal(cachedVolumeUsable('QQQ', { data: [], volumeUnit: 'anything' }), true)
 })
