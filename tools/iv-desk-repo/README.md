@@ -21,20 +21,20 @@ Setup:
 2. Copy `.github/workflows/iv-wall-levels.yml` into it, and `accounts.example.json` as `accounts.json` with your
    accounts (`market` is `NQ` for MNQ sizing or `NAS100` for MFP units; `risk` is $ per trade).
 3. The workflow checks out `KyunSC/gammaflow@main`, so the desk code must be pushed there first.
-4. Actions tab → "IV-wall levels" → Run workflow, to test. Watch the repo (owners do by default) and allow push
-   notifications in the GitHub app.
+4. Actions tab → "IV-wall levels" → Run workflow, to test. Each issue is assigned to the repo owner and mentions
+   them, so GitHub emails it; allow push notifications in the GitHub app to get it on your phone too.
 
 Timing: GitHub's `schedule:` trigger is best-effort and on this repo fired hours off-time (Dec 15–17 2026: no run in
 either window, so nothing was posted). The Azure function `ScheduledIvDeskDispatch` (in `functions/`) starts the
 workflow by `workflow_dispatch` at 08:20 and 09:25 ET instead; give it app settings `IV_DESK_REPO` and
-`IV_DESK_DISPATCH_TOKEN` (fine-grained token, this repo only, Actions: read and write). The cron lines stay as a
-fallback; an off-time scheduled run posts nothing.
+`IV_DESK_DISPATCH_TOKEN` (fine-grained token, this repo only, Actions: read and write). The workflow has no
+`schedule:` of its own (removed 2026-12-22: those runs only ever fired off-time and posted nothing), so if the
+token expires or the function stops, no issue is posted until it is fixed.
 
 Data: Yahoo (the desk contract's own 1h bars, e.g. NQH27.CME, for the 16:00 closes and its 1m bars for the 09:29
 gap; ^VXN daily; NQ=F only as a cross-check and as a fallback outside roll week) and Hyperliquid `xyz:XYZ100` 1m,
 read directly.
-Cost: about 90 short runs a month (half are the other daylight-saving slot and exit early), well inside the free
-2,000 private-repo Actions minutes.
+Cost: about 45 short runs a month (two per weekday), well inside the free 2,000 private-repo Actions minutes.
 
 ## MFP bot (optional)
 

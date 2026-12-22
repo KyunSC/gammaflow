@@ -2,17 +2,15 @@ name: IV-wall levels
 
 # Posts the session's IV-wall break orders (NQ for Lucid, NAS100 for MFP, sized per account) as an issue in THIS
 # private repo: the ~08:20 ET run opens "IV wall <date>", the ~09:25 ET run comments on it with the gap
-# re-measured, and yesterday's issue is closed. Turn on GitHub mobile notifications to get them as pushes.
+# re-measured, and yesterday's issue is closed. The issue is assigned to the repo owner and mentions them, so GitHub
+# emails it (and later comments) without the repo being watched. Mobile notifications give the same as pushes.
 #
 # The code comes from the public KyunSC/gammaflow repo (frontend/scripts/iv-wall-desk.mjs); the levels, the logs and
 # accounts.json stay here, private. Template kept in gammaflow under tools/iv-desk-repo.
+# No `schedule:` here: GitHub's own timer fired hours late on this repo and never inside either window. The Azure
+# function ScheduledIvDeskDispatch (gammaflow, functions/) starts this workflow at 08:20 and 09:25 ET instead.
 on:
-  schedule:
-    # A static cron can't follow daylight saving, so each run has an EDT and an EST slot; the script drops the one
-    # an hour off and posts nothing.
-    - cron: '20 12,13 * * 1-5'   # ~08:20 ET: pre-market levels (NAS100 shifted by the current gap)
-    - cron: '25 13,14 * * 1-5'   # ~09:25 ET: final levels, gap re-measured just before the open
-  workflow_dispatch: {}          # manual run: always posts
+  workflow_dispatch: {}          # started by the Azure timer, or by hand; posts for today's session
 
 permissions:
   contents: read
@@ -71,6 +69,9 @@ jobs:
             for old in $(gh issue list --label iv-wall --state open --json number --jq '.[].number'); do
               gh issue close "$old" >/dev/null
             done
-            gh issue create --title "$title: $tag" --label iv-wall --body-file desk-out/body.md >/dev/null
+            # The mention puts the levels in the email; the assignment subscribes the owner to later comments.
+            printf '\n\n@%s\n' "$GITHUB_REPOSITORY_OWNER" >> desk-out/body.md
+            gh issue create --title "$title: $tag" --label iv-wall --assignee "$GITHUB_REPOSITORY_OWNER" \
+              --body-file desk-out/body.md >/dev/null
           fi
           echo "posted $title ($tag)"

@@ -1,6 +1,6 @@
 /**
  * IV-wall desk: the session's NQ break orders (Lucid, MNQ) and the same orders shifted onto MFP's NAS100 perp,
- * sized per account. Shared by the local /desk panel (components/DeskPanel.jsx) and the morning email
+ * sized per account. Shared by the local /desk panel (components/DeskPanel.jsx) and the morning issue
  * (scripts/iv-wall-desk.mjs), so both always show the same levels.
  *
  * Walls and orders come from lib/ivWalls.js unchanged. On top of it:
@@ -36,7 +36,7 @@ export const NYSE_CLOSED = new Set([
 ])
 const LAST_LISTED = [...NYSE_CLOSED].sort().at(-1)
 
-/** Starting accounts; the panel lets you edit them and the email reads the IV_DESK_ACCOUNTS secret instead. */
+/** Starting accounts; the panel uses the accounts registry and the issue script reads IV_DESK_ACCOUNTS instead. */
 export const DEFAULT_ACCOUNTS = [
   { name: 'Lucid Flex 50K', market: 'NQ', risk: 455 },
   { name: 'MFP Elite 50K ($455)', market: 'NAS100', risk: 455 },
@@ -196,7 +196,7 @@ export function gapLabel(gap) {
   return `NQ − NAS100 gap ${f2(gap.gap)} pts at ${etClock(gap.time)} ET${gap.final ? ' (09:29 bar)' : ' (latest; the rule uses 09:29)'}`
 }
 
-/** Plain-text plan, used as the email body. */
+/** Plain-text plan, used as the issue body. */
 export function planText(plan) {
   const out = [`IV-wall break, session ${plan.key}${plan.halfDay ? ' (HALF DAY: flat 12:55)' : ''}`, '']
   const notes = plan.notes ?? []
