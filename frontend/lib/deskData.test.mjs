@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createJiti } from 'jiti'
 const jiti = createJiti(import.meta.url)
-const { dailyInputs, liveInputs } = await jiti.import('./deskData.js')
+const { dailyInputs, liveInputs, chartInputs } = await jiti.import('./deskData.js')
 const { isTradingDay } = await jiti.import('./ivWallDesk.js')
 const { etOffsetMinutes } = await jiti.import('./backtest/time.js')
 
@@ -121,4 +121,51 @@ test('liveInputs asks only for the given symbol\'s NQ bars', async () => {
   assert.ok(yahooCalls.some(u => u.includes('interval=1m')) && yahooCalls.some(u => u.includes('interval=5m')))
   assert.ok(result.nq1m.length > 0)
   assert.deepEqual(result.errors, [])
+})
+
+test('chartInputs: the contract\'s closes and the continuous symbol\'s, side by side', async () => {
+  const d = days(OUT_KEY)
+  const { result } = await withStubs({
+    'NQH27.CME': hourBars(d, 20000), 'NQ=F': hourBars(d, 20000.5), '^VXN': dailyBars(d),
+  }, () => chartInputs('NQ=F', OUT_NOW))
+  assert.equal(result.key, OUT_KEY)
+  assert.equal(result.root, 'NQ')
+  assert.equal(result.liveSymbol, 'NQH27.CME')
+  assert.equal(result.micro, 'MNQH27')
+  assert.equal(result.since, '2026-12-14')
+  assert.equal(result.volSymbol, '^VXN')
+  assert.equal(result.contractCloses.length, d.length)
+  assert.ok(result.contractCloses.every(x => x.c % 10 === 0))
+  assert.equal(result.continuousCloses.length, d.length)
+  assert.ok(result.continuousCloses.every(x => x.c % 10 === 0.5))
+  assert.equal(result.vols.length, d.length)
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), result)
+})
+
+test('chartInputs: a contract 404 gives null closes and an error line', async () => {
+  const d = days(OUT_KEY)
+  const { result } = await withStubs({ 'NQ=F': hourBars(d, 20000.5), '^VXN': dailyBars(d) }, () => chartInputs('NQ=F', OUT_NOW))
+  assert.equal(result.contractCloses, null)
+  assert.equal(result.continuousCloses.length, d.length)
+  assert.equal(result.errors.length, 1)
+  assert.match(result.errors[0], /^NQH27\.CME: .*HTTP 404/)
+  // Both bar fetches failing, or the vol index, throws.
+  await assert.rejects(withStubs({ '^VXN': dailyBars(d) }, () => chartInputs('NQ=F', OUT_NOW)), /^Error: no NQ bars from Yahoo/)
+  await assert.rejects(withStubs({ 'NQ=F': hourBars(d, 20000.5) }, () => chartInputs('NQ=F', OUT_NOW)), /HTTP 404/)
+})
+
+test('chartInputs: ES=F reads an ES contract and ^VIX; other symbols throw', async () => {
+  const d = days(OUT_KEY)
+  const { result, calls } = await withStubs({
+    'ESH27.CME': hourBars(d, 6000), 'ES=F': hourBars(d, 6000.5), '^VIX': dailyBars(d),
+  }, () => chartInputs('ES=F', OUT_NOW))
+  const syms = calls.map(u => decodeURIComponent(u.split('/chart/')[1].split('?')[0])).sort()
+  assert.deepEqual(syms, ['ES=F', 'ESH27.CME', '^VIX'])
+  assert.equal(result.liveSymbol, 'ESH27.CME')
+  assert.equal(result.micro, 'MESH27')
+  assert.equal(result.volSymbol, '^VIX')
+  assert.equal(result.contractCloses.at(-1).c, 6000 + 10 * (d.length - 1))
+  await assert.rejects(chartInputs('AAPL', OUT_NOW), { message: 'no IV walls for AAPL' })
+  await assert.rejects(chartInputs('toString', OUT_NOW), { message: 'no IV walls for toString' })
 })

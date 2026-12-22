@@ -1,10 +1,12 @@
-// Inputs for the local /desk panel, read straight from Yahoo and Hyperliquid (lib/deskData.js), not the Spring
-// backend. ?part=daily → { closes, vols, feed }; ?part=live[&symbol=NQH27.CME] → { symbol, nq1m, bars5, nas1m, errors }.
+// Inputs for the local /desk panel and the chart's IV-wall indicator, read straight from Yahoo and Hyperliquid
+// (lib/deskData.js), not the Spring backend. ?part=daily → { closes, vols, feed };
+// ?part=live[&symbol=NQH27.CME] → { symbol, nq1m, bars5, nas1m, errors };
+// ?part=chart&symbol=NQ=F|ES=F → chartInputs (the desk's contract closes, the continuous closes, VXN/VIX).
 // The live symbol is the daily feed's; anything but NQ=F or an NQ contract symbol is ignored.
 // Local-only like the panel: a synthetic (hosted) build answers 404, so no real data is served from a host.
 import { DATA_SOURCE } from '../../../lib/dataSource.mjs'
-import { dailyInputs, liveInputs } from '../../../lib/deskData'
-import { isDeskSymbol } from '../../../lib/deskContract'
+import { dailyInputs, liveInputs, chartInputs } from '../../../lib/deskData'
+import { isDeskSymbol, CHART_ROOT } from '../../../lib/deskContract'
 
 export const dynamic = 'force-dynamic'
 
@@ -18,7 +20,14 @@ export async function GET(request) {
       const symbol = params.get('symbol')
       return Response.json(await liveInputs(Date.now(), isDeskSymbol(symbol) ? symbol : null))
     }
-    return Response.json({ error: 'part must be daily or live' }, { status: 400 })
+    if (part === 'chart') {
+      const symbol = params.get('symbol')
+      if (!Object.hasOwn(CHART_ROOT, symbol ?? '')) {
+        return Response.json({ error: `symbol must be one of ${Object.keys(CHART_ROOT).join(', ')}` }, { status: 400 })
+      }
+      return Response.json(await chartInputs(symbol))
+    }
+    return Response.json({ error: 'part must be daily, live or chart' }, { status: 400 })
   } catch (e) {
     return Response.json({ error: e.message }, { status: 502 })
   }

@@ -952,6 +952,7 @@ export default function CandlestickChart({
     // unconditional callback would re-render the page, rebuild the data and loop.
     const ivSig = ivResult
       ? JSON.stringify([[...ivResult.sessions.values()].at(-1), ivResult.params, ivResult.signalsOk,
+          ivResult.liveSymbol, ivResult.since, ivResult.errors,
           ivResult.signals.map(sg => [sg.date, sg.wall, sg.exitKind, +sg.r.toFixed(4)])])
       : null
     if (ivSig !== ivSigRef.current) {

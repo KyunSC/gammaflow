@@ -102,11 +102,12 @@ export default function IvWallsPanel({ result, symbol }) {
       )}
       <p className="iv-note">
         Replays the backtest on the chart’s bars: decisions on every bar (backtest: 5-minute closes), stop assumed first
-        when stop and target share a bar. The chart still uses Yahoo’s continuous contract with a calendar roll rule (no
-        walls on the first session after a quarterly expiry), which can be off in expiry week; the desk uses one
-        contract’s own bars.
-        Results are before costs (about 0.02R per trade on MNQ at 0.4σ).
+        when stop and target share a bar. {result.liveSymbol
+          ? `The walls use the closes of one contract (${result.liveSymbol}), read from Yahoo the way the desk does; sessions before ${result.since || 'that contract'} use the continuous symbol’s closes, and a session where the chart’s bars are on another contract gets no walls.`
+          : 'The contract’s own closes did not load, so only sessions of earlier contracts have walls (from the continuous symbol’s closes).'}
+        {' '}Results are before costs (about 0.02R per trade on MNQ at 0.4σ).
       </p>
+      {result.errors && <p className="iv-note">Yahoo: {result.errors.join('; ')}</p>}
     </div>
   )
 }

@@ -8,9 +8,9 @@
  *
  * Inputs are plain sorted arrays [{ d: 'YYYY-MM-DD', c }] keyed by ET session date, so the math is causal by
  * construction: a session's walls only read closes dated before it. Signals replay the backtest's rules on the
- * chart's own bars; the differences (decisions on every bar instead of every 5-minute close, Yahoo's
- * continuous contract with a calendar roll rule that can miss Yahoo's real switch) are listed in the panel. The desk
- * reads one contract's own bars instead and switches the roll rule off (lib/deskContract.js).
+ * chart's own bars; the differences (decisions on every bar instead of every 5-minute close) are listed in the
+ * panel. The desk and the chart read one contract's own closes and switch the calendar roll rule off
+ * (lib/deskContract.js).
  */
 
 import { etMinuteOfDay } from './backtest/time'
@@ -58,11 +58,12 @@ export function quarterlyExpiry(key) {
   return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
 }
 
-/** True on the first session after a quarterly third Friday. A calendar rule, kept for the chart indicator and the
- *  replay script's default, which run on Yahoo's continuous series. It does not mark Yahoo's real switch: in Dec
- *  2026 intraday NQ=F switched on 2026-12-14 at 11:30 ET, early in expiry week (the only switch checked against
- *  the contract's own bars); a comparison with Databento puts the earlier switches since Sep 2025 early in expiry
- *  week too, at varying times.
+/** True on the first session after a quarterly third Friday. A calendar rule that no live caller uses any more: the
+ *  chart indicator passes NO_ROLLS too (lib/deskContract.js). It stays only as wallsFor's default for callers that
+ *  pass no rollSessions (scripts/iv-walls-replay.mjs with rollSessions: null).
+ *  It does not mark Yahoo's real switch: in Dec 2026 intraday NQ=F switched on 2026-12-14 at 11:30 ET, early in
+ *  expiry week (the only switch checked against the contract's own bars); a comparison with Databento puts the
+ *  earlier switches since Sep 2025 early in expiry week too, at varying times.
  *  The backtest never used it: it skipped Databento's volume-roll session, an earlier date. The desk, the bot and
  *  the paper journal's Yahoo source use one contract's own bars instead (lib/deskContract.js) and pass an empty
  *  rollSessions set. */
@@ -192,6 +193,9 @@ export function breakOrders(w, { stopSigma = IV_WALL_DEFAULTS.stopSigma, targetR
 /**
  * Per-bar wall levels and the break signals on chart bars ({ time: utc[], open, high, low, close }).
  * Returns { upper, lower, pc } (Float64Array, NaN off-session), `sessions` (key → walls) and `signals`.
+ * `opts` goes to wallsFor and breakOrders. Optional `opts.sessionInput` (key → { closes } | { skip } | undefined)
+ * picks each session's own inputs: { skip } leaves the session without walls or signals, { closes } replaces
+ * `closes` for that session only, undefined keeps `closes` (the chart's contract rule, lib/deskContract.js).
  */
 export function ivWallSeries(cols, closes, vols, opts = {}) {
   const { time, open, high, low, close } = cols
@@ -218,7 +222,8 @@ export function ivWallSeries(cols, closes, vols, opts = {}) {
       sessions.set(key, { date: key, skip: 'market holiday' })
       continue
     }
-    const w = wallsFor(key, closes, vols, opts)
+    const own = opts.sessionInput?.(key)
+    const w = own?.skip ? { date: key, skip: own.skip } : wallsFor(key, own?.closes ?? closes, vols, opts)
     sessions.set(key, w)
     if (w.skip) continue
     for (const i of idx) { upper[i] = w.upper; lower[i] = w.lower; pcLine[i] = w.pc }

@@ -2,6 +2,7 @@ import { atr } from '../lib/backtest/series'
 import { sessionLevels, floorPivots, zoneSeries, buildZones, isIntraday, PIVOT_KEYS, PIVOT_METHODS } from '../lib/levels'
 import { TICK_SOURCE } from '../lib/tickProfile'
 import { ivWallSeries, IV_WALL_DEFAULTS } from '../lib/ivWalls'
+import { chartSessionInput, NO_ROLLS } from '../lib/deskContract'
 
 // Order flow runs on simulated prints outside local dev (lib/tickProfile.js).
 const PRINTS_TAG = TICK_SOURCE === 'real' ? 'tick' : 'Simulated'
@@ -309,7 +310,13 @@ export function computeIndicator(indicator, data, context = {}) {
         stopSigma: indicator.stopSigma ?? IV_WALL_DEFAULTS.stopSigma,
         targetR: indicator.targetR ?? IV_WALL_DEFAULTS.targetR,
       }
-      const res = ivWallSeries(cols, inputs.closes, inputs.vols, params)
+      // The desk's contract rule per session (lib/deskContract.js); the calendar roll rule is off either way.
+      const sessionInput = inputs.root
+        ? key => chartSessionInput(key, {
+          root: inputs.root, liveSymbol: inputs.liveSymbol, contractCloses: inputs.contractCloses, continuousCloses: inputs.closes,
+        })
+        : undefined
+      const res = ivWallSeries(cols, inputs.closes, inputs.vols, { ...params, rollSessions: NO_ROLLS, sessionInput })
       // Signals replay 5-minute decisions; on coarser bars the touch order inside a bar is unknown.
       const gaps = []
       for (let i = 1; i < cols.time.length && gaps.length < 64; i++) gaps.push(cols.time[i] - cols.time[i - 1])
@@ -327,6 +334,11 @@ export function computeIndicator(indicator, data, context = {}) {
         sessions: res.sessions,
         params,
         volSymbol: inputs.volSymbol,
+        // Named only when its closes arrived: without them every session falls back to the continuous symbol.
+        liveSymbol: inputs.contractCloses?.length ? inputs.liveSymbol : null,
+        micro: inputs.micro,
+        since: inputs.since,
+        errors: inputs.errors?.length ? inputs.errors : null,
       }
     }
     case 'sr-pivots': {

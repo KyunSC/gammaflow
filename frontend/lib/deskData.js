@@ -1,6 +1,7 @@
 /**
  * Server-side inputs for the IV-wall desk (app/api/desk/route.js, scripts/iv-wall-desk.mjs, scripts/mfp-iv-wall.mjs):
- * Yahoo bars read directly, like functions/ml/iv_wall_paper.py, plus Hyperliquid's NAS100.
+ * Yahoo bars read directly, like functions/ml/iv_wall_paper.py, plus Hyperliquid's NAS100. The chart's IV-wall
+ * indicator reads through here too (chartInputs, via /api/desk?part=chart), so it uses the desk's contract.
  *
  * NQ comes from one quarterly contract's own bars (lib/deskContract.js: NQH27.CME etc.), not the continuous NQ=F,
  * whose intraday bars switch contract at an unpredictable time in expiry week. NQ=F is still fetched, to cross-check
@@ -12,9 +13,9 @@
  * Node only (no CORS from a browser); real market data, so local or private use only.
  */
 
-import { rthCloses, dailyCloses, rthLastBarMinutes, rthCloseMinute } from './ivWalls'
+import { rthCloses, dailyCloses, rthLastBarMinutes, rthCloseMinute, IV_WALL_VOL_INDEX } from './ivWalls'
 import { targetSession, isTradingDay } from './ivWallDesk'
-import { deskContract, chooseFeed } from './deskContract'
+import { deskContract, chooseFeed, CHART_ROOT } from './deskContract'
 
 // The bar length of the 1h bars the closes come from: a finished session's last RTH bar starts one bar before its
 // close (the 15:00 bar on a full day, the 12:00 bar on a half day). Earlier means the feed stopped inside RTH.
@@ -90,6 +91,33 @@ export async function dailyInputs(nowMs = Date.now()) {
     isTradingDay,
   })
   return { closes, vols: dailyCloses(v.value.time, v.value.close), feed }
+}
+
+/**
+ * Inputs for the chart's IV-wall indicator on `symbol` (NQ=F or ES=F; lib/deskContract.js chartSessionInput picks per
+ * session): the RTH closes of the contract the desk would use for the session to trade at `nowMs`, the continuous
+ * symbol's RTH closes (for sessions of earlier contracts) and daily VXN/VIX closes. A failed bar fetch gives null /
+ * [] and a line in `errors`; a failed vol fetch, or both bar fetches failing, throws. JSON-serialisable.
+ */
+export async function chartInputs(symbol, nowMs = Date.now()) {
+  if (!Object.hasOwn(CHART_ROOT, symbol)) throw new Error(`no IV walls for ${symbol}`)
+  const root = CHART_ROOT[symbol]
+  const volSymbol = IV_WALL_VOL_INDEX[symbol]
+  const key = targetSession(Math.floor(nowMs / 1000))
+  const contract = deskContract(key, root)
+  const [c, n, v] = await Promise.allSettled([
+    yahooBars(contract.symbol, '3mo', '1h'), yahooBars(symbol, '3mo', '1h'), yahooBars(volSymbol, '3mo', '1d'),
+  ])
+  if (v.status === 'rejected') throw v.reason
+  const errorOf = (r, sym) => `${sym}: ${r.reason?.message ?? String(r.reason)}`
+  const errors = [[c, contract.symbol], [n, symbol]].filter(([r]) => r.status === 'rejected').map(([r, sym]) => errorOf(r, sym))
+  if (errors.length === 2) throw new Error(`no ${root} bars from Yahoo: ${errors.join('; ')}`)
+  const closesOf = r => (r.status === 'fulfilled' ? rthCloses(r.value.time, r.value.close) : null)
+  return {
+    key, root, liveSymbol: contract.symbol, micro: contract.micro, since: contract.since,
+    contractCloses: closesOf(c), continuousCloses: closesOf(n) ?? [],
+    vols: dailyCloses(v.value.time, v.value.close), volSymbol, errors,
+  }
 }
 
 /**

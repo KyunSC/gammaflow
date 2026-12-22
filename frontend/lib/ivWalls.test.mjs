@@ -193,3 +193,33 @@ test('a holiday session gets no walls or trades', () => {
   assert.equal(r.sessions.get('2026-11-02').skip, 'market holiday')
   assert.equal(r.signals.length, 0)
 })
+
+test('sessionInput: a skip leaves the session bare, closes change only that session', () => {
+  const closes = history()
+  const w = wallsFor('2026-11-02', closes, vols)
+  const o = breakOrders(w)
+  const flat = w.pc
+  // The long-to-target path of the first break test: one signal without a hook.
+  const cols = session(k => (k < 5 ? { o: flat, h: flat + 1, l: flat - 1, c: flat }
+    : k === 5 ? { o: flat, h: w.upper - 1, l: flat, c: w.upper - 1 }
+    : k === 6 ? { o: w.upper - 1, h: w.upper + 2, l: w.upper - 1, c: w.upper + 1 }
+      : { o: w.upper + 1, h: o.long.target + 1, l: w.upper, c: o.long.target }))
+  assert.equal(ivWallSeries(cols, closes, vols).signals.length, 1)
+  const skipped = ivWallSeries(cols, closes, vols, { sessionInput: k => (k === '2026-11-02' ? { skip: 'test reason' } : undefined) })
+  assert.deepEqual(skipped.sessions.get('2026-11-02'), { date: '2026-11-02', skip: 'test reason' })
+  assert.equal(skipped.signals.length, 0)
+  assert.ok([...skipped.upper, ...skipped.lower, ...skipped.pc].every(Number.isNaN))
+
+  // Two sessions (Nov 2 and Nov 3): the hook's closes replace the closes on Nov 3 only.
+  const day2 = { time: cols.time.map(t => t + 86400), open: cols.open, high: cols.high, low: cols.low, close: cols.close }
+  const two = Object.fromEntries(Object.keys(cols).map(k => [k, [...cols[k], ...day2[k]]]))
+  const all = [...closes, { d: '2026-11-02', c: flat }]
+  const scaled = all.map(x => ({ ...x, c: x.c * 1.1 }))
+  const base = ivWallSeries(two, all, vols)
+  const hooked = ivWallSeries(two, all, vols, { sessionInput: k => (k === '2026-11-03' ? { closes: scaled } : undefined) })
+  assert.deepEqual(hooked.sessions.get('2026-11-02'), base.sessions.get('2026-11-02'))
+  assert.ok(Math.abs(hooked.sessions.get('2026-11-03').pc - base.sessions.get('2026-11-03').pc * 1.1) < 1e-6)
+  const n = cols.time.length
+  assert.deepEqual([...hooked.upper.slice(0, n)], [...base.upper.slice(0, n)])
+  assert.ok([...hooked.upper.slice(n)].every((u, i) => u !== base.upper[n + i]))
+})

@@ -6,6 +6,8 @@
  * One contract's own bars (NQH27.CME etc., same Yahoo call) have no roll at all: the desk moves to the next contract
  * on the Monday of the week of the third Friday and trades every session, the switch session included.
  *
+ * The chart's IV-wall indicator uses the same contract (chartSessionInput).
+ *
  * Pure: no fetches here (lib/deskData.js fetches, then calls chooseFeed).
  */
 
@@ -57,6 +59,49 @@ export function inRollWindow(key) {
     if (key >= addDays(f, -7) && key <= addDays(f, 4)) return true
   }
   return false
+}
+
+/** Chart symbols that get IV walls, and the contract root each one reads. */
+export const CHART_ROOT = Object.freeze({ 'NQ=F': 'NQ', 'ES=F': 'ES' })
+
+/**
+ * Closes for the chart's IV walls on session `key`: { closes } or { skip }; the two series are never mixed. The chart
+ * draws past sessions on the continuous symbol's bars, but Yahoo keeps only the live contract's own bars (`liveSymbol`,
+ * `contractCloses`; an expired one is a 404). A live-contract session uses the contract's closes, as the desk does,
+ * but only when the continuous series shows the chart on that contract: same prior session, prior close within
+ * 2 pts, and no step apart on the session's own close. Any other session uses the continuous closes after the roll
+ * window that began its contract (predecessor's third Friday + 4 days): only from there on is the continuous symbol
+ * surely on that contract, whichever day Yahoo switched. It is skipped when the continuous series already sits on
+ * the live contract there (Yahoo switched before our Monday). No walls is the answer whenever this cannot be checked:
+ * walls on one contract's scale over candles of another are worse than none.
+ */
+export function chartSessionInput(key, { root = 'NQ', liveSymbol = null, contractCloses = null, continuousCloses = [] } = {}) {
+  const c = deskContract(key, root)
+  const continuous = continuousCloses ?? []
+  const live = Array.isArray(contractCloses) && contractCloses.length ? contractCloses : null
+  const before = continuous.filter(x => x.d < key)
+  // Are the two series on one contract at date `d`? null when either has no close there. A finished session's
+  // closes are equal to the cent on one contract; the session's own close may still be developing and the two
+  // fetches a moment apart, so it gets 0.1% (a calendar spread is about 1%).
+  const sameAt = (d, tol) => {
+    const a = live?.find(x => x.d === d), b = continuous.find(x => x.d === d)
+    return a && b ? Math.abs(a.c - b.c) <= tol(a.c) : null
+  }
+  const exact = () => 2, loose = px => px * 0.001
+  const OTHER = 'the chart\'s bars are on another contract'
+  if (live && c.symbol === liveSymbol) {
+    const prior = live.filter(x => x.d < key).at(-1)
+    if (!prior) return { closes: live }
+    if (before.some(x => x.d > prior.d)) return { skip: 'the contract\'s bars miss a session' }
+    const entered = sameAt(prior.d, exact)
+    if (entered === null) return { skip: 'no continuous close to check the chart\'s contract' }
+    if (!entered || sameAt(key, loose) === false) return { skip: OTHER }
+    return { closes: live }
+  }
+  const prior = before.at(-1)
+  if (live && (sameAt(key, loose) || (prior && sameAt(prior.d, exact)))) return { skip: OTHER }
+  const from = addDays(c.since, 8)
+  return { closes: continuous.filter(x => x.d > from) }
 }
 
 /** Symbols the desk's live route may fetch. */

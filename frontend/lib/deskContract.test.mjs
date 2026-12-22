@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createJiti } from 'jiti'
 const jiti = createJiti(import.meta.url)
-const { thirdFriday, deskContract, inRollWindow, isDeskSymbol, NO_ROLLS, chooseFeed } = await jiti.import('./deskContract.js')
+const { thirdFriday, deskContract, inRollWindow, isDeskSymbol, NO_ROLLS, chooseFeed, chartSessionInput, CHART_ROOT } = await jiti.import('./deskContract.js')
 const { isTradingDay } = await jiti.import('./ivWallDesk.js')
 
 test('thirdFriday', () => {
@@ -245,4 +245,98 @@ test('chooseFeed (e): neither series usable throws', () => {
     () => chooseFeed({ key, contract: deskContract(key), contractCloses: few, nqfCloses: few }),
     { message: 'no NQ bars from Yahoo: only 5 sessions; NQ=F only 5 sessions' },
   )
+})
+
+// The chart: invented closes, the live contract H27 (from 2026-12-14), the continuous symbol on Z26 (250 pts lower)
+// to the 2026-12-11 close and on H27 from the 2026-12-14 close (Yahoo switched inside that session).
+const chartSeries = () => {
+  const contract = series('2026-12-24', 80, 20000)
+  const continuous = contract.map(x => ({ d: x.d, c: x.d <= '2026-12-11' ? x.c - 250 : x.c }))
+  return { contract, continuous }
+}
+
+test('chartSessionInput (a): the live contract\'s closes, the switch session skipped', () => {
+  const { contract, continuous } = chartSeries()
+  const args = { root: 'NQ', liveSymbol: 'NQH27.CME', contractCloses: contract, continuousCloses: continuous }
+  assert.equal(chartSessionInput('2026-12-14', args).skip, 'the chart\'s bars are on another contract')
+  assert.equal(chartSessionInput('2026-12-14', args).closes, undefined)
+  assert.equal(chartSessionInput('2026-12-15', args).closes, contract)
+  assert.equal(chartSessionInput('2026-12-21', args).closes, contract)
+  // Within 2 pts is the same contract.
+  const near = continuous.map(x => (x.d === '2026-12-11' ? { ...x, c: contract.find(y => y.d === x.d).c + 1.75 } : x))
+  assert.equal(chartSessionInput('2026-12-14', { ...args, continuousCloses: near }).closes, contract)
+  // No prior contract close: the contract's closes, and wallsFor answers 'no prior close'.
+  const late = contract.filter(x => x.d >= '2026-12-15')
+  assert.equal(chartSessionInput('2026-12-15', { ...args, contractCloses: late }).closes, late)
+  // The contract series misses the last session before the key.
+  const holey = contract.filter(x => x.d !== '2026-12-21')
+  assert.equal(chartSessionInput('2026-12-22', { ...args, contractCloses: holey }).skip, 'the contract\'s bars miss a session')
+})
+
+test('chartSessionInput (b): other sessions get only continuous closes after their roll window', () => {
+  const { contract, continuous } = chartSeries()
+  const args = { root: 'NQ', liveSymbol: 'NQH27.CME', contractCloses: contract, continuousCloses: continuous }
+  // 2026-12-10 is a Z26 session; Z26 began 2026-09-14, its roll window ends 2026-09-22.
+  const z = chartSessionInput('2026-12-10', args)
+  assert.equal(z.skip, undefined)
+  assert.ok(z.closes.length > 21)
+  assert.ok(z.closes.every(x => x.d > '2026-09-22'))
+  assert.deepEqual(z.closes, continuous.filter(x => x.d > '2026-09-22'))
+  assert.ok(z.closes.filter(x => x.d < '2026-12-10').every(x => x.c === contract.find(y => y.d === x.d).c - 250))
+  assert.ok(continuous.some(x => x.d <= '2026-09-22'))    // the filter did drop something
+  // No contract data: a live-contract session falls to the same rule (H27's window ends 2026-12-22).
+  const none = chartSessionInput('2026-12-15', { ...args, contractCloses: null })
+  assert.deepEqual(none.closes, continuous.filter(x => x.d > '2026-12-22'))
+  assert.deepEqual(chartSessionInput('2026-12-15', { ...args, contractCloses: [] }).closes, none.closes)
+  // The closes of another contract (a stale Z26 load): rule (b) too.
+  const z26 = contract.map(x => ({ ...x, c: x.c - 250 }))
+  assert.deepEqual(chartSessionInput('2026-12-15', { ...args, liveSymbol: 'NQZ26.CME', contractCloses: z26 }).closes, none.closes)
+})
+
+test('chartSessionInput: no walls when the chart\'s contract cannot be checked', () => {
+  const { contract, continuous } = chartSeries()
+  const args = { root: 'NQ', liveSymbol: 'NQH27.CME', contractCloses: contract, continuousCloses: continuous }
+  const why = 'no continuous close to check the chart\'s contract'
+  // The continuous fetch failed: the switch session must not get walls, and nor does any live-contract session.
+  assert.equal(chartSessionInput('2026-12-14', { ...args, continuousCloses: [] }).skip, why)
+  assert.equal(chartSessionInput('2026-12-21', { ...args, continuousCloses: [] }).skip, why)
+  assert.equal(chartSessionInput('2026-12-14', { ...args, continuousCloses: null }).skip, why)
+  // The continuous series lacks only the prior session.
+  const hole = continuous.filter(x => x.d !== '2026-12-11')
+  assert.equal(chartSessionInput('2026-12-14', { ...args, continuousCloses: hole }).skip, why)
+})
+
+test('chartSessionInput: Yahoo switching before our Monday gives no walls on the mixed sessions', () => {
+  const { contract, continuous } = chartSeries()
+  const other = 'the chart\'s bars are on another contract'
+  const onLive = d => contract.find(x => x.d === d)
+  // Seen later (live contract H27): the continuous series switched inside Friday 2026-12-11, a Z26 session by the calendar.
+  const friday = continuous.map(x => (x.d === '2026-12-11' ? { ...x, c: onLive(x.d).c } : x))
+  const later = { root: 'NQ', liveSymbol: 'NQH27.CME', contractCloses: contract, continuousCloses: friday }
+  assert.equal(chartSessionInput('2026-12-11', later).skip, other)
+  assert.equal(chartSessionInput('2026-12-10', later).skip, undefined)
+  assert.equal(chartSessionInput('2026-12-14', later).closes, contract)
+  // Switched on Thursday: Friday's lookback would end on the next contract's close.
+  const thursday = continuous.map(x => (x.d >= '2026-12-10' ? { ...x, c: onLive(x.d).c } : x))
+  assert.equal(chartSessionInput('2026-12-10', { ...later, continuousCloses: thursday }).skip, other)
+  assert.equal(chartSessionInput('2026-12-11', { ...later, continuousCloses: thursday }).skip, other)
+  assert.equal(chartSessionInput('2026-12-09', { ...later, continuousCloses: thursday }).skip, undefined)
+  // Seen live on that Friday (live contract Z26, its closes one spread below H27's): entered on Z26, left on H27.
+  const z26 = contract.map(x => ({ ...x, c: x.c - 250 }))
+  const live = { root: 'NQ', liveSymbol: 'NQZ26.CME', contractCloses: z26, continuousCloses: friday }
+  assert.equal(chartSessionInput('2026-12-11', live).skip, other)
+  assert.equal(chartSessionInput('2026-12-10', live).closes, z26)
+  // The session's own close may still be developing, the two reads a moment apart: 0.1% is the same contract.
+  const moving = continuous.map(x => (x.d === '2026-12-21' ? { ...x, c: x.c + 12 } : x))
+  assert.equal(chartSessionInput('2026-12-21', { ...later, continuousCloses: moving }).closes, contract)
+})
+
+test('chartSessionInput: root ES uses the ES contract', () => {
+  const { contract, continuous } = chartSeries()
+  assert.deepEqual(CHART_ROOT, { 'NQ=F': 'NQ', 'ES=F': 'ES' })
+  assert.ok(Object.isFrozen(CHART_ROOT))
+  const es = { root: CHART_ROOT['ES=F'], liveSymbol: 'ESH27.CME', contractCloses: contract, continuousCloses: continuous }
+  assert.equal(chartSessionInput('2026-12-15', es).closes, contract)
+  // An NQ symbol is not the ES contract.
+  assert.notEqual(chartSessionInput('2026-12-15', { ...es, liveSymbol: 'NQH27.CME' }).closes, contract)
 })
