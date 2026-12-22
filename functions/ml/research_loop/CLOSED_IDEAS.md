@@ -14,7 +14,7 @@ its prereg why it is mechanically different.
 | Absorption / order-flow zones (+GEX levels) | orderflow_backtest | FAIL |
 | 0DTE GEX wall fades (and walls generally as S/R) | gex0dte_study | wrong-signed; call-wall break thread needs SPY holdout, out of scope (no GEX pre-2016 / not ES-native) |
 | AMT value area: 80% rule, open-outside-value, VA-edge fade | amt_lucid_study, amt_regime_study | nothing robust |
-| Intraday momentum into the close (first 30m / day return → last 30m), short-gamma version | intraday_momentum_* | FAIL |
+| Intraday momentum into the close (first 30m / day return → last 30m), short-gamma version; also any entry time 10:00-15:30, confirm/pullback entry, stop/target/trail exit on the first-30-minute direction | intraday_momentum_*, first_last_30_study (PR #20), first_last_30_grid | FAIL; grid: 0/416 cells pass ES+NQ 2011-18, top cell FAIL 2019-21, 2022-26 info look p 0.053 and 99% same side as the IV-wall break; ES/NQ 2011→2026-08-14 spent |
 | Overnight close-auction fade | close_auction_study | FAIL |
 | Implied-move band fade with wide stop (negative RR) | expected_move_study | FAIL, worse than random |
 | Unhedged 0DTE iron condor / fly | iron_condor_study | FAIL |

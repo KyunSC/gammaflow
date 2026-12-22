@@ -1120,6 +1120,60 @@
     "volatility_band_breakout"
    ],
    "verdict": "FAIL on year share only (+0.115R, CI [+0.017,+0.219], stress +0.104, twin p 0.025, 2022 = 63% of USD)"
+  },
+  {
+   "study": "first_last_30_grid.py --search (416 cells: first-30-min direction x entry time/style x exit)",
+   "date": "2026-12-12",
+   "market": [
+    "ES",
+    "NQ"
+   ],
+   "source": "fut-ohlcv-1m-cont",
+   "start": "2011-01-03",
+   "end": "2018-12-31",
+   "kind": "discovery",
+   "families": [
+    "intraday_momentum",
+    "first_half_hour_direction",
+    "market_intraday_momentum"
+   ],
+   "verdict": "FAIL search gate (0/416; 11 net > 0 on both; best on30.strong.1200.confirm.s05 fails 2x cost on ES; family timing p 0.023); 2019-21 and 2022-26 not opened"
+  },
+  {
+   "study": "first_last_30_grid.py --validate --amend on30.strong.1200.confirm.s05 (one cell, Sunny-approved amendment)",
+   "date": "2026-12-12",
+   "market": [
+    "ES",
+    "NQ"
+   ],
+   "source": "fut-ohlcv-1m-cont",
+   "start": "2019-01-02",
+   "end": "2021-12-31",
+   "kind": "one_look",
+   "families": [
+    "intraday_momentum",
+    "first_half_hour_direction",
+    "market_intraday_momentum"
+   ],
+   "verdict": "FAIL: pooled p 0.82, 0/3 years positive; ES net -0.67 pt, NQ +0.55 pt (-0.030U); 2022-26 not opened; closed"
+  },
+  {
+   "study": "first_last_30_grid.py --confirm --amend on30.strong.1200.confirm.s05 (information only, after failing 2019-21)",
+   "date": "2026-12-12",
+   "market": [
+    "ES",
+    "NQ"
+   ],
+   "source": "fut-ohlcv-1m-cont",
+   "start": "2022-01-03",
+   "end": "2026-08-14",
+   "kind": "one_look",
+   "families": [
+    "intraday_momentum",
+    "first_half_hour_direction",
+    "market_intraday_momentum"
+   ],
+   "verdict": "INFO ONLY: pooled p 0.053 (misses 0.05), NQ +11.2 pt/trade p 0.028, ES +1.4 pt p 0.15; 2022 carries, 2025 negative; not a confirmation"
   }
  ],
  "loop_splits_exposure": {
