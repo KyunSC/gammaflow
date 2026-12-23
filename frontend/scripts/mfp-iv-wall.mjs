@@ -192,7 +192,7 @@ async function run(mfp) {
   // Daily first: the minute bars for the gap must be the closes' own symbol (one NQ contract, lib/deskContract.js).
   const loadInputs = async nowMs => {
     const { closes, vols, feed } = await dailyInputs(nowMs)
-    const live = await liveInputs(nowMs, feed.symbol)
+    const live = await liveInputs(Date.now(), feed.symbol)   // not nowMs: the daily inputs may have waited on a slow source
     return { closes, vols, feed, nq1m: live.nq1m, nas1m: live.nas1m, liveSymbol: live.symbol }
   }
   const out = await runIvWall({ mfp, nowMs: Date.now(), accounts, loadInputs, send: SEND, leverage, say, detail })

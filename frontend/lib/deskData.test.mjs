@@ -2,8 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createJiti } from 'jiti'
 const jiti = createJiti(import.meta.url)
-const { dailyInputs, liveInputs, chartInputs } = await jiti.import('./deskData.js')
-const { isTradingDay } = await jiti.import('./ivWallDesk.js')
+const { dailyInputs, liveInputs, chartInputs, cboeCloses } = await jiti.import('./deskData.js')
+const { isTradingDay, deskPlan } = await jiti.import('./ivWallDesk.js')
 const { etOffsetMinutes } = await jiti.import('./backtest/time.js')
 
 // Invented prices only. Epoch second of ET wall time `hh:mm` on date `key`.
@@ -37,8 +37,20 @@ const dailyBars = dayList => ({ time: dayList.map(d => etTime(d, 9, 30)), close:
 
 const yahoo = ({ time, close }) => ({ chart: { result: [{ timestamp: time, indicators: { quote: [{ open: close, high: close, low: close, close }] } }] } })
 
-/** Runs `fn` with fetch answering Yahoo symbols from `routes` (404 for the rest) and Hyperliquid with []. The
- *  retry sleeps are cut to 0 ms. Returns { result, calls }. */
+/** Cboe's history file with a row per [date, close]. */
+const cboeFile = rows => ['DATE,OPEN,HIGH,LOW,CLOSE', ...rows.map(([d, c]) => {
+  const [y, m, day] = d.split('-')
+  return `${m}/${day}/${y},1.000000,2.000000,0.500000,${c.toFixed(6)}`
+})].join('\r\n') + '\r\n'
+/** `bars` with the row of each date in `holes` empty, as Yahoo sends a day it has no value for. */
+const withHoles = (bars, holes) => {
+  const empty = new Set(holes.map(d => etTime(d, 9, 30)))
+  return { time: bars.time, close: bars.close.map((c, i) => (empty.has(bars.time[i]) ? null : c)) }
+}
+const askedCboe = calls => calls.filter(u => u.includes('cboe.com'))
+
+/** Runs `fn` with fetch answering Yahoo symbols from `routes` (404 for the rest), Hyperliquid with [] and Cboe with
+ *  the text in `routes.cboe` (403 without one). The retry sleeps are cut to 0 ms. Returns { result, calls }. */
 async function withStubs(routes, fn) {
   const realFetch = globalThis.fetch
   const realTimeout = globalThis.setTimeout
@@ -47,6 +59,7 @@ async function withStubs(routes, fn) {
     const u = String(url)
     calls.push(u)
     if (u.includes('hyperliquid')) return new Response('[]', { status: 200 })
+    if (u.includes('cboe.com')) return new Response(routes.cboe ?? 'blocked', { status: routes.cboe ? 200 : 403 })
     const sym = decodeURIComponent(u.split('/chart/')[1].split('?')[0])
     const body = routes[sym]
     return body ? new Response(JSON.stringify(yahoo(body)), { status: 200 }) : new Response('{}', { status: 404 })
@@ -67,7 +80,7 @@ const IN_NOW = etTime(IN_KEY, 8) * 1000
 
 test('dailyInputs: the contract\'s own closes', async () => {
   const d = days(OUT_KEY)
-  const { result } = await withStubs({
+  const { result, calls } = await withStubs({
     'NQH27.CME': hourBars(d, 20000), 'NQ=F': hourBars(d, 20000.5), '^VXN': dailyBars(d),
   }, () => dailyInputs(OUT_NOW))
   const { closes, feed } = result
@@ -78,6 +91,7 @@ test('dailyInputs: the contract\'s own closes', async () => {
   assert.equal(closes.length, d.length)
   assert.deepEqual(closes.at(-1), { d: d.at(-1), c: 20000 + 10 * (d.length - 1) })   // not NQ=F's .5
   assert.ok(closes.every(x => x.c % 10 === 0))
+  assert.deepEqual(askedCboe(calls), [])   // Yahoo has every close the walls need
 })
 
 test('dailyInputs: contract 404 outside roll week falls back to NQ=F with a warning', async () => {
@@ -109,6 +123,93 @@ test('dailyInputs: a contract series that stops at the 11:00 bar of the prior se
   const out = await withStubs({ 'NQH27.CME': hourBars(o, 20000, 11), 'NQ=F': hourBars(o, 20000.5), '^VXN': dailyBars(o) }, () => dailyInputs(OUT_NOW))
   assert.equal(out.result.feed.source, 'continuous')
   assert.match(out.result.feed.warnings[0], new RegExp(`\\(bars stop early on ${o.at(-1)}\\)`))
+})
+
+// 2026-12-23: Yahoo's VXN row for the prior session was empty all day.
+test('dailyInputs: a prior VXN close Yahoo lacks comes from Cboe, and the plan is clean', async () => {
+  const d = days(OUT_KEY)
+  const prior = d.at(-1)
+  const { result, calls } = await withStubs({
+    'NQH27.CME': hourBars(d, 20000), 'NQ=F': hourBars(d, 20000), '^VXN': withHoles(dailyBars(d), [prior]),
+    cboe: cboeFile([[d.at(-2), 99], [prior, 23.72]]),
+  }, () => dailyInputs(OUT_NOW))
+  assert.equal(askedCboe(calls).length, 1)
+  assert.match(askedCboe(calls)[0], /\/VXN_History\.csv$/)
+  assert.deepEqual(result.vols.at(-1), { d: prior, c: 23.72 })
+  assert.deepEqual(result.vols.at(-2), { d: d.at(-2), c: 20 })   // Yahoo's own close is not replaced
+  assert.equal(result.vols.length, d.length)
+  assert.deepEqual(result.feed.warnings, [])
+  assert.ok(result.feed.notes.includes(`VXN close for ${prior} is Cboe's (Yahoo has none).`))
+  const plan = deskPlan({ key: OUT_KEY, closes: result.closes, vols: result.vols, accounts: [], feed: result.feed })
+  assert.equal(plan.walls.volDate, plan.walls.pcDate)
+  assert.equal(plan.walls.vol, 23.72)
+  assert.deepEqual(plan.warnings, [])
+})
+
+test('dailyInputs: without a usable Cboe answer the plan keeps its warnings, so nothing is traded', async () => {
+  const d = days(OUT_KEY)
+  const prior = d.at(-1)
+  const yahooRoutes = { 'NQH27.CME': hourBars(d, 20000), 'NQ=F': hourBars(d, 20000), '^VXN': withHoles(dailyBars(d), [prior]) }
+  const cases = [
+    [undefined, /\(cdn\.cboe\.com answered HTTP 403\)\.$/],
+    ['<html>Attention Required!</html>', /\(cdn\.cboe\.com did not answer with its daily price file\)\.$/],
+    [cboeFile([[d.at(-2), 21]]), /from Yahoo or Cboe\.$/],                      // not posted yet
+    [cboeFile([[d.at(-2), 21], [prior, 0]]), /from Yahoo or Cboe\.$/],           // no real value
+  ]
+  for (const [cboe, why] of cases) {
+    const { result } = await withStubs({ ...yahooRoutes, cboe }, () => dailyInputs(OUT_NOW))
+    assert.equal(result.vols.at(-1).d, d.at(-2))
+    assert.equal(result.feed.warnings.length, 1)
+    assert.ok(result.feed.warnings[0].startsWith(`No VXN close for ${prior} from Yahoo or Cboe`))
+    assert.match(result.feed.warnings[0], why)
+    const plan = deskPlan({ key: OUT_KEY, closes: result.closes, vols: result.vols, accounts: [], feed: result.feed })
+    assert.equal(plan.warnings.length, 2)   // this one and deskPlan's own date check
+  }
+})
+
+test('dailyInputs: an older hole does not call Cboe; a failed Yahoo VXN call does', async () => {
+  const d = days(OUT_KEY)
+  const prior = d.at(-1)
+  const nq = { 'NQH27.CME': hourBars(d, 20000), 'NQ=F': hourBars(d, 20000) }
+  const older = await withStubs({ ...nq, '^VXN': withHoles(dailyBars(d), [d.at(-2)]) }, () => dailyInputs(OUT_NOW))
+  assert.deepEqual(askedCboe(older.calls), [])
+  assert.deepEqual(older.result.feed.warnings, [])
+  const down = await withStubs({ ...nq, cboe: cboeFile([[prior, 23.72]]) }, () => dailyInputs(OUT_NOW))
+  assert.deepEqual(down.result.vols, [{ d: prior, c: 23.72 }])
+  assert.deepEqual(down.result.feed.warnings, [])
+  await assert.rejects(withStubs(nq, () => dailyInputs(OUT_NOW)), /^Error: no \^VXN closes: query1.*HTTP 404; Cboe: cdn\.cboe\.com answered HTTP 403$/)
+})
+
+test('chartInputs: every session Yahoo\'s range lacks is filled from Cboe, for VIX too', async () => {
+  const d = days(OUT_KEY)
+  const holes = [d[1], d.at(-1)]
+  const routes = { 'ESH27.CME': hourBars(d, 6000), 'ES=F': hourBars(d, 6000), '^VIX': withHoles(dailyBars(d), holes) }
+  const file = cboeFile([[addDays(d[0], -30), 50], ...d.map((x, i) => [x, 30 + i])])
+  const { result, calls } = await withStubs({ ...routes, cboe: file }, () => chartInputs('ES=F', OUT_NOW))
+  assert.match(askedCboe(calls)[0], /\/VIX_History\.csv$/)
+  assert.deepEqual(result.vols.map(x => x.d), d)   // in order, nothing from before Yahoo's range
+  assert.deepEqual(result.vols.filter(x => x.c !== 20), holes.map(h => ({ d: h, c: 30 + d.indexOf(h) })))
+  assert.deepEqual(result.errors, [])
+  const blocked = await withStubs(routes, () => chartInputs('ES=F', OUT_NOW))
+  assert.equal(blocked.result.vols.length, d.length - 2)
+  assert.deepEqual(blocked.result.errors, [`no ^VIX close for ${holes.join(', ')} from Yahoo or Cboe (cdn.cboe.com answered HTTP 403)`])
+  const notPosted = await withStubs({ ...routes, cboe: cboeFile([[d[1], 31]]) }, () => chartInputs('ES=F', OUT_NOW))
+  assert.deepEqual(notPosted.result.errors, [`no ^VIX close for ${d.at(-1)} from Yahoo or Cboe`])
+  // Yahoo's vol call down: Cboe alone, for as many sessions as Yahoo's 3 months.
+  const long = [...days(d[0]), ...d]
+  const down = await withStubs({ ...routes, '^VIX': null, cboe: cboeFile(long.map((x, i) => [x, 30 + i])) }, () => chartInputs('ES=F', OUT_NOW))
+  assert.deepEqual(down.result.vols, long.map((x, i) => ({ d: x, c: 30 + i })).slice(-66))
+  assert.deepEqual(down.result.errors, [])
+})
+
+test('cboeCloses reads by column name and drops rows without a value or that repeat the day before', async () => {
+  const read = async rows => [...(await withStubs({ cboe: ['DATE,CLOSE,OPEN,HIGH,LOW', ...rows].join('\n') }, () => cboeCloses('^VXN'))).result]
+  assert.deepEqual(await read(['12/21/2026,22.7,23,24,22', '12/22/2026,,1,1,1', '12/23/2026,n/a,1,1,1', 'not a date,5,1,1,1']), [['2026-12-21', 22.7]])
+  assert.deepEqual(await read(['04/26/2010,17.81,16.59,18.07,16.59', '04/27/2010,17.81,17.81,17.81,17.81', '04/28/2010,20.51,21.27,22.12,20.45']),
+    [['2010-04-26', 17.81], ['2010-04-28', 20.51]])
+  // Flat at a new price, or an equal close after a day that moved, is a real close.
+  assert.deepEqual(await read(['12/21/2026,22,22,22,22', '12/22/2026,23,23,23,23', '12/23/2026,23,22,24,21']),
+    [['2026-12-21', 22], ['2026-12-22', 23], ['2026-12-23', 23]])
 })
 
 test('liveInputs asks only for the given symbol\'s NQ bars', async () => {

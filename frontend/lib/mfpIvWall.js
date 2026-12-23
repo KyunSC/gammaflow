@@ -221,7 +221,11 @@ export async function runIvWall({
   if (phase === 'early' || phase === 'wait') return done('before the open: nothing to do yet', true)
 
   if (phase === 'place') {
+    const asked = Date.now()
     const { closes, vols, feed = null, nq1m, nas1m, liveSymbol = null } = await loadInputs(nowMs)
+    // A slow source can hold the inputs back for a minute: the wall check below needs the time after that wait, or it
+    // would leave out the newest bars and miss a wall touched meanwhile.
+    const loaded = now + Math.floor((Date.now() - asked) / 1000)
     const plan = deskPlan({
       key, closes, vols, accounts: accounts.map(a => ({ name: a.name, market: 'NAS100', risk: a.risk })),
       gap: measureGap(nq1m, nas1m, key), feed, liveSymbol,
@@ -236,7 +240,7 @@ export async function runIvWall({
     say(`gap measured at ${etClock(gap.time)} ET${gap.final ? ' (the 09:29 bar)' : ' (the 09:29 bar is not there yet)'}`)
 
     const quote = await mfp.quote(NAS100_MARKET)
-    const ws = wallState(nas1m, plan.nas, key, quote?.mid, now)
+    const ws = wallState(nas1m, plan.nas, key, quote?.mid, loaded)
     if (ws.blocked) { out.failures++; return done(`no orders: ${ws.blocked}`) }
     if (ws.openedOutside) return done('no trade today: NAS100 opened outside the walls')
     const L = plan.nas.long, S = plan.nas.short

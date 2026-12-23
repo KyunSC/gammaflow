@@ -203,6 +203,22 @@ test('place: no orders when the session opened outside, the plan has a warning o
   assert.equal(mfp.calls.place.length, 0)
 })
 
+test('place: a wall touched while the inputs were slow to load is dead', async () => {
+  const realNow = Date.now
+  let late = 0
+  Date.now = () => realNow() + late
+  try {
+    // The run starts at 09:40:10; the inputs arrive 60 s later with the 09:41 bar, which went through the upper wall.
+    const touch = i => (i === 11 ? { high: plan0.nas.long.entry + 1 } : {})
+    const load = inputs(9, 41, { shape: touch })
+    const mfp = fakeMfp()
+    const out = await runAt(9, 40, mfp, { send: true, loadInputs: async () => { late = 60_000; return load() } })
+    assert.deepEqual(out.results.map(r => [r.wall, r.action]), [['U', 'dead'], ['L', 'placed']])
+  } finally {
+    Date.now = realNow
+  }
+})
+
 test('place: an account holding a NAS100 position of its own is left alone, a rejection is a failure', async () => {
   let mfp = fakeMfp({ positions: [{ id: 'p', market_id: NAS100_MARKET, status: 'open', side: 'long', size: 1, opened_at: 0 }] })
   let out = await runAt(9, 30, mfp, { send: true })

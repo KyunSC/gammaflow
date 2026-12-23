@@ -110,7 +110,7 @@ export const isDeskSymbol = s => s === 'NQ=F' || /^NQ[HMUZ]\d{2}\.CME$/.test(Str
 const f2 = x => x.toFixed(2)
 
 /** The last `n` dates before `key` for which `isTradingDay(date)` is true, oldest first. */
-function expectedSessions(key, n, isTradingDay) {
+export function expectedSessions(key, n, isTradingDay) {
   const out = []
   for (let d = addDays(key, -1); out.length < n; d = addDays(d, -1)) if (isTradingDay(d)) out.push(d)
   return out.reverse()

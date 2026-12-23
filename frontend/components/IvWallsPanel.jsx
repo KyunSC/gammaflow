@@ -107,7 +107,7 @@ export default function IvWallsPanel({ result, symbol }) {
           : 'The contract’s own closes did not load, so only sessions of earlier contracts have walls (from the continuous symbol’s closes).'}
         {' '}Results are before costs (about 0.02R per trade on MNQ at 0.4σ).
       </p>
-      {result.errors && <p className="iv-note">Yahoo: {result.errors.join('; ')}</p>}
+      {result.errors && <p className="iv-note">Data: {result.errors.join('; ')}</p>}
     </div>
   )
 }
