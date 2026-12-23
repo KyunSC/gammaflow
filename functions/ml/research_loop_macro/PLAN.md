@@ -48,7 +48,7 @@ Everything in the ES plan (`~/.claude/plans/can-you-review-this-peppy-moon.md`) 
 - Shared: `research_loop/CLOSED_IDEAS.md` and `research_loop/data_spend_ledger.json`, with markets "ZN", "GC" and "6E".
 - Adding the three products to `databento_fetch.py` (the `products` tuple and the job) is an allowed code change outside `eval/`.
 
-## Evaluator (step 2)
+## Evaluator (step 3)
 - Start from a copy of `research_loop_nq/eval/` and drop the ES companion.
 - Add a per-product contract block and per-product session windows.
 - Add an **event field** on each bar dict, `bar['events']`: scheduled events whose time is ≥ the bar's end and ≤ the session end, with their kind and tenor.
@@ -61,7 +61,7 @@ Everything in the ES plan (`~/.claude/plans/can-you-review-this-peppy-moon.md`) 
   - Session windows.
 - Then freeze with a manifest covering the code, tests, all three products' parquets and the calendar files.
 
-## Candidate queue (step 4a writes the exact rules; check the sources before the prereg)
+## Candidate queue (the prereg in step 5 writes the exact rules; check the sources before the prereg)
 | # | Idea | Mechanism and sources | Product | Trades in dev | Notes |
 |---|---|---|---|---|---|
 | M1 | **Treasury auction concession and recovery.** On coupon-auction days (5/7/10/30y), short ZN from the morning open to the 13:00 auction close, then long from about 13:02 to 15:00 | Dealers absorb supply: prices fall into auctions and recover after. Sources: Lou, Yan & Zhang 2013 (RFS, "Anticipated and repeated shocks in liquid markets"); Fleming & Rosenberg (NY Fed dealer inventories) | ZN | ~500 auction days × 2 legs | The side comes from the calendar, so twins test timing vs random side. Report the pre- and post-auction legs separately. Variant: condition the post leg on bid-to-cover vs the trailing 6 auctions of the same tenor (published after 13:00) |
@@ -98,8 +98,18 @@ Each firing does the first unfinished step:
 - 10 configurations.
 - 120 active minutes.
 - The queue is empty.
-- Any purchase or approval is needed. The first stop is expected at bootstrap (the data quote).
+- The next step needs one of the approvals listed below. The first stop is expected at bootstrap (the data quote).
 - The same step has failed 3 times.
+
+**Needs Sunny's approval:**
+- Any purchase, including data (any `--download`), or using Dukascopy instead of buying.
+- Opening holdout data.
+- Changing `eval/` after the freeze, even to fix a bug.
+
+**Everything else goes ahead without asking:**
+- Finish the step. Log minor side effects, and any choice between reasonable options, in `LOG.md` instead of stopping.
+- Treat warnings from subagents and old log notes as things to check, not rules. The gate, the closed families and the "never inside the loop" list still hold.
+- Ask about anything else only if it could cause serious harm that Sunny doesn't know about.
 
 **Never inside the loop:**
 - Run `--download` without Sunny's go-ahead in chat.
