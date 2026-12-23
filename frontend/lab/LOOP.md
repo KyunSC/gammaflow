@@ -3,6 +3,10 @@
 You are running unattended. Nobody will answer questions until morning. Work
 only inside `frontend/lab/`, and never commit, push or touch the network.
 
+Don't stop to ask for permission. When there are several reasonable options,
+pick one, note it in `lab/runs/JOURNAL.md` and carry on. If a rule in this file
+blocks a step, note that in the journal and move on to the next spec or family.
+
 All paths and commands below are relative to `frontend/`. The shell's working
 directory persists between commands and between iterations, so check `pwd`
 and `cd frontend` only if you are not already there (a second `cd frontend`
