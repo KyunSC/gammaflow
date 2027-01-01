@@ -47,13 +47,21 @@ public class LiveHistoricalService {
         String normalized = symbol.toUpperCase();
         logger.debug("Live 1m bars cache miss for {} — calling Yahoo Finance", normalized);
 
+        if (YahooFutures.isFuture(normalized)) {
+            HistoricalDataResponse today = fetch1m(normalized, YahooFutures.RANGE, 1);
+            if (!today.getData().isEmpty()) return today;
+        }
+        return fetch1m(normalized, "1d", 0);
+    }
+
+    private HistoricalDataResponse fetch1m(String normalized, String range, int keepDays) {
         Map<String, Object> body;
         try {
             body = webClient.get()
                     .uri(uri -> uri
                             .path("/v8/finance/chart/{symbol}")
                             .queryParam("interval", "1m")
-                            .queryParam("range", "1d")
+                            .queryParam("range", range)
                             .build(normalized))
                     .retrieve()
                     .bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {})
@@ -64,7 +72,7 @@ public class LiveHistoricalService {
             return emptyResponse(normalized);
         }
 
-        return buildResponse(normalized, body, "1m", 60);
+        return buildResponse(normalized, body, "1m", 60, keepDays);
     }
 
     /**
@@ -94,10 +102,11 @@ public class LiveHistoricalService {
             logger.warn("Daily fetch for {} failed: {}", normalized, ex.getMessage());
             return wrap(normalized, List.of(), "1d");
         }
-        return buildResponse(normalized, body, "1d", 1);
+        return buildResponse(normalized, body, "1d", 1, 0);
     }
 
-    private HistoricalDataResponse buildResponse(String symbol, Map<String, Object> body, String interval, long alignSeconds) {
+    /** {@code keepDays}: only the newest that many days of the answer; 0 keeps all of it. */
+    private HistoricalDataResponse buildResponse(String symbol, Map<String, Object> body, String interval, long alignSeconds, int keepDays) {
         List<OhlcData> bars = new ArrayList<>();
         if (body == null) return wrap(symbol, bars, interval);
 
@@ -131,6 +140,7 @@ public class LiveHistoricalService {
         // merge duplicates: keep the earliest open, widest high/low,
         // latest close, summed volume.
         int n = timestamps.size();
+        long from = keepDays > 0 ? YahooFutures.newestDaysFrom(timestamps, keepDays) : Long.MIN_VALUE;
         for (int i = 0; i < n; i++) {
             Long ts = readLong(timestamps.get(i));
             Double open = readDouble(get(opens, i));
@@ -138,7 +148,7 @@ public class LiveHistoricalService {
             Double low = readDouble(get(lows, i));
             Double close = readDouble(get(closes, i));
             Long volume = readLong(get(volumes, i));
-            if (ts == null || open == null || high == null || low == null || close == null) continue;
+            if (ts == null || ts < from || open == null || high == null || low == null || close == null) continue;
 
             long aligned = ts - (ts % alignSeconds);
             String alignedTime = String.valueOf(aligned);

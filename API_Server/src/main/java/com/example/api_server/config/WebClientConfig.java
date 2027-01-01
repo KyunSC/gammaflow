@@ -37,10 +37,14 @@ public class WebClientConfig {
                 .clientConnector(new ReactorClientHttpConnector(httpClient));
     }
 
+    /** A week of 1m futures bars is about 400 KB; WebClient's default limit for a response is 256 KB. */
+    private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
     @Bean
     public WebClient webClient(WebClient.Builder webClientBuilder) {
         return webClientBuilder
                 .baseUrl(yahooFinanceUrl)
+                .codecs(codecs -> codecs.defaultCodecs().maxInMemorySize(MAX_RESPONSE_BYTES))
                 .defaultHeader(HttpHeaders.USER_AGENT, DEFAULT_USER_AGENT)
                 .build();
     }

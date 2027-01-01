@@ -192,8 +192,12 @@ public class MarketDataIngestionService {
     }
 
     private List<OhlcBar> fetchBars(String symbol, String interval, String range, boolean intraday) {
-        Map<String, Object> body = chartCall(symbol, interval, range);
-        return parseBars(body, intraday);
+        if (YahooFutures.isFuture(symbol)) {
+            int days = Integer.parseInt(range.substring(0, range.length() - 1));   // "1d", "5d"
+            List<OhlcBar> bars = parseBars(chartCall(symbol, interval, YahooFutures.RANGE), intraday, days);
+            if (!bars.isEmpty()) return bars;
+        }
+        return parseBars(chartCall(symbol, interval, range), intraday, 0);
     }
 
     private Map<String, Object> chartCall(String symbol, String interval, String range) {
@@ -209,7 +213,8 @@ public class MarketDataIngestionService {
                 .block();
     }
 
-    private static List<OhlcBar> parseBars(Map<String, Object> body, boolean intraday) {
+    /** {@code keepDays}: only the newest that many days of the answer; 0 keeps all of it. */
+    private static List<OhlcBar> parseBars(Map<String, Object> body, boolean intraday, int keepDays) {
         List<OhlcBar> bars = new ArrayList<>();
         if (body == null) return bars;
         Object chart = body.get("chart");
@@ -239,10 +244,11 @@ public class MarketDataIngestionService {
         // intraday bars where no trades printed). Skip those — the Python
         // code does the same via pd.DataFrame iteration which already drops
         // NaN rows for numeric coercion in our pipeline.
+        long from = keepDays > 0 ? YahooFutures.newestDaysFrom(timestamps, keepDays) : Long.MIN_VALUE;
         Set<Long> seen = new LinkedHashSet<>();
         for (int i = 0; i < timestamps.size(); i++) {
             Long ts = readLong(timestamps.get(i));
-            if (ts == null) continue;
+            if (ts == null || ts < from) continue;
             Double open = readDouble(get(opens, i));
             Double high = readDouble(get(highs, i));
             Double low = readDouble(get(lows, i));

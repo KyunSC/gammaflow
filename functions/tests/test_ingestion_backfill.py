@@ -9,6 +9,7 @@ import unittest
 from datetime import date, datetime
 from unittest import mock
 
+import pandas as pd
 import pytz
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -30,6 +31,45 @@ class TestParseManualBackfill(unittest.TestCase):
     def test_malformed_is_none(self):
         for raw in ('SPY', 'SPY|', '|1d:3mo', 'SPY|1d', 'SPY|1d:', 'SPY|1d:3mo|x', 'SPY|:3mo'):
             self.assertIsNone(ingestion.parse_manual_backfill(raw), raw)
+
+
+class TestFetchRecentData(unittest.TestCase):
+    """What is asked of Yahoo, and which days of the answer are kept."""
+
+    def go(self, symbol, days, interval, has):
+        """`has`: the periods Yahoo has rows for: 5-minute bars from Dec 28 to 31 (New York time)."""
+        index = pd.date_range('2026-12-28 00:00', '2026-12-31 16:55', freq='5min', tz='America/New_York')
+        full = pd.DataFrame({'Open': 1.0, 'High': 2.0, 'Low': 0.5, 'Close': 1.5, 'Volume': 3}, index=index)
+        asked = []
+
+        def history(period, interval):
+            asked.append((period, interval))
+            return full if period in has else full.iloc[:0]
+
+        with mock.patch.object(ingestion.yf, 'Ticker') as ticker:
+            ticker.return_value.history.side_effect = history
+            return asked, ingestion.fetch_recent_data(symbol, days, interval)
+
+    def test_futures_ask_for_a_week_and_keep_the_newest_days(self):
+        asked, rows = self.go('NQ=F', 1, '5m', has={'7d'})
+        self.assertEqual(asked, [('7d', '5m')])
+        self.assertEqual({r['date'].date() for r in rows}, {date(2026, 12, 31)})
+        self.assertEqual(len(rows), 17 * 12)                       # 00:00 to 16:55
+        self.assertEqual((rows[-1]['interval_type'], rows[-1]['date'].hour, rows[-1]['date'].minute), ('5m', 16, 55))
+        _, rows = self.go('ES=F', 3, '1h', has={'7d'})
+        self.assertEqual(sorted({r['date'].day for r in rows}), [29, 30, 31])
+
+    def test_futures_fall_back_to_the_short_period(self):
+        asked, rows = self.go('NQ=F', 1, '5m', has={'1d'})
+        self.assertEqual(asked, [('7d', '5m'), ('1d', '5m')])
+        self.assertTrue(rows)
+        self.assertIsNone(self.go('NQ=F', 1, '5m', has=set())[1])
+
+    def test_other_symbols_are_asked_as_before(self):
+        for symbol in ('SPY', '^VIX', 'XEQT.TO'):
+            asked, rows = self.go(symbol, 5, '1h', has={'5d'})
+            self.assertEqual(asked, [('5d', '1h')])
+            self.assertEqual(len({r['date'].date() for r in rows}), 4)   # nothing is cut
 
 
 class TestSplitByDay(unittest.TestCase):

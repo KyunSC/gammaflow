@@ -20,6 +20,11 @@ TICKER_TIMEOUT_SECONDS = 10
 # a stretch of missed 16:25-16:40 ET runs fills itself on the next good one.
 DAILY_REFRESH_PERIOD = '3mo'
 
+# Since 2026-12-30 Yahoo answers futures requests of under about a week (1d, 2d,
+# 5d; every bar length) with no rows and no error. 7d still works and is as
+# fresh, so futures ask for that and keep only the days wanted.
+FUTURES_PERIOD = '7d'
+
 WARM_TIMEOUT_SECONDS = 5
 BACKFILL_TIMEOUT_SECONDS = 120
 
@@ -55,8 +60,24 @@ def fetch_ticker_data(symbol):
 
     return result
 
-def fetch_historical_data(symbol, period='5d', interval='1d'):
-    """Fetch OHLC historical data for a ticker."""
+def fetch_recent_data(symbol, days, interval):
+    """Bars of the newest `days` days, as rows for upsert_historical_data, or None.
+
+    Futures ask for FUTURES_PERIOD first and for the short period only when
+    that is empty; other symbols ask for the short period as before.
+    """
+    if symbol.endswith('=F'):
+        data = fetch_historical_data(symbol, FUTURES_PERIOD, interval, keep_days=days)
+        if data:
+            return data
+    return fetch_historical_data(symbol, f'{days}d', interval)
+
+def fetch_historical_data(symbol, period='5d', interval='1d', keep_days=None):
+    """Fetch OHLC historical data for a ticker.
+
+    `keep_days` keeps only the bars of the newest that many calendar days in
+    the exchange's timezone, which is what Yahoo's own 1d and 5d cover.
+    """
     logging.info(f'fetch_historical_data called: symbol={symbol}, period={period}, interval={interval}')
     ticker = yf.Ticker(symbol)
     history = ticker.history(period=period, interval=interval)
@@ -66,6 +87,10 @@ def fetch_historical_data(symbol, period='5d', interval='1d'):
         return None
 
     logging.info(f'yfinance returned {len(history)} rows for {symbol} {interval}/{period}')
+
+    if keep_days:
+        days = history.index.date
+        history = history[days >= sorted(set(days))[-keep_days:][0]]
 
     is_intraday = interval in ('1m', '2m', '5m', '15m', '30m', '60m', '90m', '1h')
 
@@ -411,22 +436,22 @@ def main(mytimer: func.TimerRequest) -> None:
             # 15m, 30m, and 4h are aggregated from these on read in
             # HistoricalDataService.storedIntervalFor / aggregate.
             #
-            # Windows are sized to "smallest period that covers a normal
-            # multi-tick gap" — not the maximum yfinance allows. Each tick
+            # Windows (in days) are sized to "smallest period that covers a
+            # normal multi-tick gap" — not the maximum yfinance allows. Each tick
             # only needs to land the last 1–2 bars; re-pulling 5d of 5m every
             # 5 min was paying for ~1,500 unchanged rows per symbol per tick.
             # If the function is offline longer than the window below, set
             # MANUAL_BACKFILL (see parse_manual_backfill) for one run.
             intraday_intervals = [
-                ('1m', '1d'),
-                ('5m', '1d'),
-                ('1h', '5d'),
+                ('1m', 1),
+                ('5m', 1),
+                ('1h', 5),
             ]
-            for interval, period in intraday_intervals:
+            for interval, days in intraday_intervals:
                 for symbol in intraday_symbols:
                     try:
                         with ThreadPoolExecutor(max_workers=1) as executor:
-                            future = executor.submit(fetch_historical_data, symbol, period, interval)
+                            future = executor.submit(fetch_recent_data, symbol, days, interval)
                             historical = future.result(timeout=30)
 
                         if historical:
