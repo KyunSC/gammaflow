@@ -357,6 +357,9 @@ finding that short-horizon noise does not help predict 2-hour returns.
 A companion study on the dealer side of the trade. It uses the same ThetaData backfill: real
 5-minute QQQ/SPY option quotes from 2022-01-03 to 2026-09-25.
 
+**Status: failed out of sample (2026-11-03), closed.** The 2022–2026 profit below did not hold in
+2016–2018. See [Out-of-sample result](#out-of-sample-result-2016-2018).
+
 **Method** (`delta_hedge.py`, Greeks in `greeks.py`):
 - **Trade.** Each day, sell one ATM straddle (×100) at the 09:35 bid. Buy it back at the 16:00
   ask, or settle at intrinsic on 0DTE.
@@ -398,9 +401,9 @@ A companion study on the dealer side of the trade. It uses the same ThetaData ba
 not a missing variance risk premium.
 
 What it shows:
-- **The variance risk premium is real on 0DTE and survives costs.** Implied beats realized by
-  3–4 vol points on average. The hedged short straddle keeps 4–6% of premium after bid/ask and
-  hedge costs, and P&L lines up with the implied − realized spread (panel a).
+- **On 0DTE in 2022–2026, the variance risk premium survives costs (in-sample only).** Implied
+  beats realized by 3–4 vol points on average. The hedged short straddle keeps 4–6% of premium
+  after bid/ask and hedge costs, and P&L lines up with the implied − realized spread (panel a).
 - **Hedge frequency is a variance-vs-cost trade.** Hourly hedging keeps about 80% of the
   5-minute variance reduction and costs half as much ($7.6 vs $15.6 per straddle on QQQ). Its
   mean P&L is higher, but so is its std.
@@ -430,8 +433,9 @@ sessions are spent; the RF verify in `final_verify.py` is a different hypothesis
 `delta_hedge.py` now runs on research sessions only (≤ 2026-08-14) and also prints option
 commissions ($0.65/contract), a by-year and first-70%/last-30% stability table, and a deflated
 Sharpe over the schedules in each run. All of that is in-sample: every research day was already
-looked at. The only out-of-sample test is `delta_hedge.py --forward`, a spec frozen on 2026-10-14
-and revised on 2026-10-22, before any forward session was downloaded (QQQ 0DTE, 5-minute clock,
+looked at. Two tests are out of sample: the pre-2022 confirmation below, which failed, and
+`delta_hedge.py --forward`, which cannot be scored before about late July 2027 and needs option
+quotes up to then. The forward spec was frozen on 2026-10-14 and revised on 2026-10-22, before any forward session was downloaded (QQQ 0DTE, 5-minute clock,
 0.5 bp, commissions). It is scored once on the first 205 traded sessions from 2026-09-28: half days
 and untradable days are replaced by later sessions. 205 gives about 80% power for the one-sided
 2.5% test (95% CI above 0) if the edge holds at its research-only size, a daily Sharpe of 0.20 after
@@ -442,6 +446,30 @@ plots research sessions only. The table above should be restated from a research
 Caveats: RISK_FREE_RATE is a constant 5%. Deep-ITM legs are quoted wide, which adds mark noise
 to the residual. NYSE half days are skipped. Only aggregates are plotted or tabulated, per the
 ThetaData license.
+
+#### Out-of-sample result, 2016-2018
+
+The same trade was frozen and scored once on same-day expiries from before the study's window
+(`research_loop_straddle/`, full write-up in its `REPORT.md`). It needed the 5-minute hedge to pass
+on both QQQ and SPY in 2016–2018 before 2019–2021 could be opened. Both failed, so 2019–2021 stays
+unopened and the idea is closed.
+
+| 5-min hedged 0DTE, per straddle | QQQ 2016–2018 | SPY 2017–2018 |
+|---|---|---|
+| days | 156 | 248 |
+| P&L before commissions and hedge costs | +$4.38 | +$1.59 |
+| P&L after all costs | **+$0.28** | **−$2.58** |
+| 95% CI | −$2.72 to +$3.20 | −$6.66 to +$1.37 |
+| one-sided p | 0.43 | 0.90 |
+| mean entry IV − realized (vol pts) | +2.1 | +0.2 |
+
+- **Costs here:** $0.65 per contract and $0.005 per hedge share, selling at the bid.
+- **Small premiums are not the whole story.** At the 2022–2026 rate (5.5% and 4.2% of premium, less
+  commissions), these premiums ($83 and $115) would have earned about +$3.3 and +$3.5 per straddle.
+  SPY's is well above the top of its confidence interval and QQQ's just above. This check was made
+  after the result.
+- **Same pricing code.** The run used `delta_hedge.py` from before the holdout guard was added. The
+  strike, fill, IV and hedge functions have not changed since.
 
 #### Delta bands vs clock hedging: the cost-vs-risk frontier
 
