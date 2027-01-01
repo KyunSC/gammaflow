@@ -1,5 +1,8 @@
 # Do Dealer-Hedging Flows Improve Short-Horizon Index-ETF Return Prediction?
 
+Every study in this folder, with its outcome and the data it used up, is in [STUDY_LOG.md](STUDY_LOG.md).
+Check it before testing an idea or opening a holdout.
+
 A walk-forward study of whether gamma exposure (GEX) features extracted from real-time
 options data improve forward-return prediction over a price-and-volume baseline. Evaluated
 across **two index ETFs** (QQQ = Nasdaq-100, SPY = S&P 500), five horizons (5 min – 120 min),
@@ -782,6 +785,9 @@ functions/ml/
   close_auction_study.py  # Closing-print fade into the next open (Hu, Liu & Yu 2021); discovery/holdout + controls
   econ_calendar.py        # Scheduled US news (CPI, NFP, FOMC, ...) with FF-style impact tiers; see NEWS_CALENDAR.md
   econ_calendar_us.csv    # Generated calendar (tracked); the JS backtester reads frontend/lib/backtest/newsCalendar.js
+  STUDY_LOG.md            # One row per study: rule, settings tried, result after costs, data used, verdict (generated)
+  study_log.json          # Source of STUDY_LOG.md; add a row here when a rule is frozen
+  study_log.py            # --find / --used / --show lookups, --write the page, --check that no study is missing
   sync_to_azure.py        # Key-less backup of data/<provider>/ to private Azure Blob
   notebooks/eda.ipynb     # Pre-training exploratory analysis
   plots/                  # Tracked PNGs referenced from this README
