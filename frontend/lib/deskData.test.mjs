@@ -224,6 +224,34 @@ test('liveInputs asks only for the given symbol\'s NQ bars', async () => {
   assert.deepEqual(result.errors, [])
 })
 
+test('liveInputs: the long ranges first, cut to the last day, and the short one as the spare', async () => {
+  const bars = { time: [], close: [] }
+  for (let t = OUT_NOW / 1000 - 3 * 86400; t < OUT_NOW / 1000; t += 60) { bars.time.push(t); bars.close.push(20000) }
+  const rangeOf = u => new URL(u).searchParams.get('range')
+  // Yahoo since 2026-12-30: a futures request under a week is a 200 without rows. `has` says which ranges have bars.
+  const ask = async has => {
+    const real = globalThis.fetch, calls = []
+    globalThis.fetch = async url => {
+      const u = String(url)
+      if (u.includes('hyperliquid')) return new Response('[]', { status: 200 })
+      calls.push(`${new URL(u).searchParams.get('interval')} ${rangeOf(u)}`)
+      return new Response(JSON.stringify(has(rangeOf(u)) ? yahoo(bars) : { chart: { result: [{ meta: {}, indicators: { quote: [{}] } }], error: null } }), { status: 200 })
+    }
+    try { return { live: await liveInputs(OUT_NOW, 'NQH27.CME'), calls } } finally { globalThis.fetch = real }
+  }
+  const now = await ask(r => ['7d', '1mo'].includes(r))
+  assert.deepEqual(now.calls.sort(), ['1m 7d', '5m 1mo'])
+  assert.equal(now.live.nq1m.length, 1440)                       // the last 24 hours of three days
+  assert.equal(now.live.nq1m.at(-1).time, OUT_NOW / 1000 - 60)
+  assert.equal(now.live.bars5.time.length, bars.time.length)
+  assert.deepEqual(now.live.errors, [])
+  const spare = await ask(r => ['1d', '5d'].includes(r))
+  assert.equal(spare.live.nq1m.length, 1440)
+  const none = await ask(() => false)
+  assert.deepEqual([none.live.nq1m, none.live.bars5.time], [[], []])
+  assert.deepEqual(none.live.errors, ['Yahoo returned no NQH27.CME 1m bars', 'Yahoo returned no NQH27.CME 5m bars'])
+})
+
 test('chartInputs: the contract\'s closes and the continuous symbol\'s, side by side', async () => {
   const d = days(OUT_KEY)
   const { result } = await withStubs({

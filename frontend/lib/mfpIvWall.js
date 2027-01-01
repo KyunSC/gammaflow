@@ -190,7 +190,7 @@ const etClock = t => new Date(t * 1000).toLocaleTimeString('en-US', { timeZone: 
 
 /**
  * One run of the bot at `nowMs`. `accounts` from resolveAccounts; `loadInputs(nowMs)` gives
- * { closes, vols, feed, nq1m, nas1m, liveSymbol } (lib/deskData.js; feed and liveSymbol may be left out).
+ * { closes, vols, feed, nq1m, nas1m, liveSymbol, liveErrors } (lib/deskData.js; the feed and the live ones may be left out).
  * Without `send` nothing is written to MFP: it reads and reports
  * what it would do. `say` gets status lines without prices, `detail` the lines with levels.
  * Returns { phase, key, results: [{ account, wall, action, note }], failures, note, quiet }; `quiet` marks a run
@@ -222,13 +222,13 @@ export async function runIvWall({
 
   if (phase === 'place') {
     const asked = Date.now()
-    const { closes, vols, feed = null, nq1m, nas1m, liveSymbol = null } = await loadInputs(nowMs)
+    const { closes, vols, feed = null, nq1m, nas1m, liveSymbol = null, liveErrors = [] } = await loadInputs(nowMs)
     // A slow source can hold the inputs back for a minute: the wall check below needs the time after that wait, or it
     // would leave out the newest bars and miss a wall touched meanwhile.
     const loaded = now + Math.floor((Date.now() - asked) / 1000)
     const plan = deskPlan({
       key, closes, vols, accounts: accounts.map(a => ({ name: a.name, market: 'NAS100', risk: a.risk })),
-      gap: measureGap(nq1m, nas1m, key), feed, liveSymbol,
+      gap: measureGap(nq1m, nas1m, key), feed, liveSymbol, liveErrors,
     })
     if (plan.skip) return done(`no trade today: ${plan.skip}`)
     if (plan.warnings.length) { out.failures++; return done(`no orders, the plan needs a look: ${plan.warnings.join(' | ')}`) }

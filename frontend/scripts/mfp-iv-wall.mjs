@@ -193,7 +193,7 @@ async function run(mfp) {
   const loadInputs = async nowMs => {
     const { closes, vols, feed } = await dailyInputs(nowMs)
     const live = await liveInputs(Date.now(), feed.symbol)   // not nowMs: the daily inputs may have waited on a slow source
-    return { closes, vols, feed, nq1m: live.nq1m, nas1m: live.nas1m, liveSymbol: live.symbol }
+    return { closes, vols, feed, nq1m: live.nq1m, nas1m: live.nas1m, liveSymbol: live.symbol, liveErrors: live.errors }
   }
   const out = await runIvWall({ mfp, nowMs: Date.now(), accounts, loadInputs, send: SEND, leverage, say, detail })
   say(`${out.phase} run for ${out.key} done, ${out.failures} failure(s), ${mfp.getCount} GETs used`)

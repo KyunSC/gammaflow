@@ -28,6 +28,7 @@ const HL = 'https://api.hyperliquid.xyz/info'
 const CBOE = 'https://cdn.cboe.com/api/global/us_indices/daily_prices/'
 // Yahoo's 3mo of daily bars is at most this many sessions.
 const CHART_SESSIONS = 66
+const DAY_SECONDS = 86_400
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 async function fetchBody(url, init = {}, tries = 3, read = res => res.json()) {
@@ -58,6 +59,24 @@ export async function yahooBars(symbol, range, interval) {
     out.time.push(t); out.open.push(q.open[i]); out.high.push(q.high[i]); out.low.push(q.low[i]); out.close.push(q.close[i])
   })
   return out
+}
+
+/**
+ * The first of `ranges` for which Yahoo has bars, cut to those since `sinceSec`. Since 2026-12-30 (between 09:40 and
+ * 12:50 ET) Yahoo answers intraday futures requests of under about a week (1d, 2d, 5d) with HTTP 200 and no rows at
+ * all, while 7d and longer still work and are as fresh. So the long range is asked first; a short one is the spare.
+ */
+async function recentBars(symbol, ranges, interval, sinceSec) {
+  let last
+  for (const range of ranges) {
+    try {
+      const b = await yahooBars(symbol, range, interval)
+      const from = b.time.findIndex(t => t >= sinceSec)
+      if (from < 0) throw new Error(`Yahoo's newest ${symbol} ${interval} bar is too old`)
+      return Object.fromEntries(Object.entries(b).map(([k, v]) => [k, v.slice(from)]))
+    } catch (e) { last = e }
+  }
+  throw last
 }
 
 /** Hyperliquid xyz:XYZ100 1m bars (MFP's NAS100 prices off it) for the last `hours`. */
@@ -180,12 +199,13 @@ export async function chartInputs(symbol, nowMs = Date.now()) {
 /**
  * Today's NQ 1m and 5m bars and NAS100 1m bars: the gap and the session status. The NQ bars are `symbol`'s (the
  * daily feed's symbol; default the desk contract of the session to trade), never another symbol's as a fallback.
- * Failed parts come back empty.
+ * 1m bars of the last day, 5m bars of the last week. Failed parts come back empty, with the reason in `errors`.
  */
 export async function liveInputs(nowMs = Date.now(), symbol = null) {
   const sym = symbol ?? deskContract(targetSession(Math.floor(nowMs / 1000))).symbol
   const [m1, m5, nas] = await Promise.allSettled([
-    yahooBars(sym, '1d', '1m'), yahooBars(sym, '5d', '5m'), nas100Bars(nowMs),
+    recentBars(sym, ['7d', '1d'], '1m', nowMs / 1000 - DAY_SECONDS),
+    recentBars(sym, ['1mo', '5d'], '5m', nowMs / 1000 - 7 * DAY_SECONDS), nas100Bars(nowMs),
   ])
   const empty = { time: [], open: [], high: [], low: [], close: [] }
   return {

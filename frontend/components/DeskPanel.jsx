@@ -131,7 +131,7 @@ export default function DeskPanel() {
   const gap = live ? measureGap(live.nq1m, live.nas1m, key) : null
   const sized = registry ? sizingAccounts(registry.accounts) : []
   const accounts = sized.length ? sized : DEFAULT_ACCOUNTS
-  const plan = daily ? deskPlan({ key, closes: daily.closes, vols: daily.vols, accounts, gap, feed: daily.feed, liveSymbol: live?.symbol }) : null
+  const plan = daily ? deskPlan({ key, closes: daily.closes, vols: daily.vols, accounts, gap, feed: daily.feed, liveSymbol: live?.symbol, liveErrors: live?.errors }) : null
   const sameSymbol = !!live?.symbol && live.symbol === feedSymbol
   const status = plan && !plan.skip && live && sameSymbol ? sessionStatus(key, live.bars5, daily.closes, daily.vols) : null
   const w = plan?.walls

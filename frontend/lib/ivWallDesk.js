@@ -139,9 +139,9 @@ export function sizeFor(account, riskPts) {
  * Everything the desk shows for session `key`: walls, NQ and NAS100 orders, sizes and warnings.
  * `closes` / `vols` as lib/ivWalls.js takes them; `gap` from measureGap (null: no NAS100 levels). `feed` is
  * lib/deskContract.js chooseFeed's result without its closes (null: plain MNQ, no notes); `liveSymbol` the symbol
- * the gap's NQ minute bars came from.
+ * the gap's NQ minute bars came from; `liveErrors` why a minute feed failed (liveInputs' errors), for the warning.
  */
-export function deskPlan({ key, closes, vols, accounts = DEFAULT_ACCOUNTS, gap = null, feed = null, liveSymbol = null }) {
+export function deskPlan({ key, closes, vols, accounts = DEFAULT_ACCOUNTS, gap = null, feed = null, liveSymbol = null, liveErrors = [] }) {
   const warnings = []
   if (key > LAST_LISTED) warnings.push(`The holiday list ends at ${LAST_LISTED}: extend NYSE_CLOSED in lib/ivWallDesk.js and iv_wall_paper.py.`)
   if (feed?.key && feed.key !== key) warnings.push(`The closes were loaded for session ${feed.key}, not ${key}: refresh.`)
@@ -173,7 +173,7 @@ export function deskPlan({ key, closes, vols, accounts = DEFAULT_ACCOUNTS, gap =
     if (gap.locked) plan.warnings.push('NQ looks limit-locked before the open, so the NQ − NAS100 gap is wrong: skip the NAS100 levels or shift by hand.')
     if (gap.spread > 25) plan.warnings.push(`The NQ − NAS100 gap moved ${gap.spread} pts over its last 30 minutes: re-check it at 09:29.`)
   } else if (!otherSymbol && accounts.some(a => a.market === 'NAS100')) {
-    plan.warnings.push('No NAS100 levels: no minute shared by the NQ and NAS100 feeds.')
+    plan.warnings.push(`No NAS100 levels: no minute shared by the NQ and NAS100 feeds${liveErrors?.length ? ` (${liveErrors.join('; ')})` : ''}.`)
   }
   const sizes = accounts.map(a => ({ ...a, ...sizeFor(a, riskPts) }))
   return { ...plan, nq, nas, riskPts, sizes }

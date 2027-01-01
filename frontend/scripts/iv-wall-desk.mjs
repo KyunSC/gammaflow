@@ -70,7 +70,7 @@ try {
   // A skipped session needs no minute bars; otherwise they must be the closes' own symbol.
   const live = feed.skip ? { symbol: null, nq1m: [], nas1m: [] } : await liveInputs(nowMs, feed.symbol)
   const gap = measureGap(live.nq1m, live.nas1m, key)
-  const plan = deskPlan({ key, closes, vols, accounts: accounts(), gap, feed, liveSymbol: live.symbol })
+  const plan = deskPlan({ key, closes, vols, accounts: accounts(), gap, feed, liveSymbol: live.symbol, liveErrors: live.errors })
   const tag = plan.skip ? 'NO TRADE' : plan.warnings.length ? 'CHECK' : kind === 'early' ? 'pre-market' : 'final'
   let body = planText(plan)
   if (kind === 'early' && plan.nas) body += '\n\nThe NAS100 levels use the pre-market gap; the 09:25 ET run re-measures it.'
