@@ -1,0 +1,70 @@
+name: IV forward log
+
+# Keeps the IV-wall forward log in forward-log/ of THIS private repo: the session's NQ orders are saved before the open,
+# and each finished session is scored on the orders saved for it. Open forward-log/README.md for the running totals.
+#
+# The code comes from the public KyunSC/gammaflow repo (frontend/scripts/iv-forward-log.mjs); the levels and results stay
+# here, private. Template kept in gammaflow under tools/iv-desk-repo.
+#
+# Morning: it runs after each "IV-wall levels" run (Azure starts those at 08:20 and 09:25 ET), and the commit time shows
+# the orders existed before the open. Evening: GitHub's own cron, which can be hours late here; that does not matter,
+# because a finished session scores the same whenever it is read (the script reads the last 7 days of 1-minute bars).
+on:
+  workflow_run:
+    workflows: ["IV-wall levels"]
+    types: [completed]
+  schedule:
+    - cron: '41 21,23 * * 1-5'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: iv-forward-log
+  cancel-in-progress: false
+
+jobs:
+  log:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4          # this repo (the log)
+        with:
+          ref: ${{ github.ref_name }}      # the branch as it is now: a queued or repeated run must see the last run's rows
+
+      - uses: actions/checkout@v4          # the public code
+        with:
+          repository: KyunSC/gammaflow
+          ref: main
+          path: gammaflow
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: gammaflow/frontend/package-lock.json
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: gammaflow/frontend
+
+      - name: Save the orders or score the day
+        id: log
+        working-directory: gammaflow/frontend
+        run: node scripts/iv-forward-log.mjs --dir "$GITHUB_WORKSPACE/forward-log"
+
+      - name: Commit the log
+        if: always() && steps.log.outcome != 'skipped'
+        run: |
+          git add forward-log
+          # The README's "Updated" line changes on every run: that alone is not worth a commit.
+          if git diff --cached --quiet -I '^Updated ' -- forward-log; then
+            echo "nothing new"; exit 0
+          fi
+          git config user.name 'github-actions[bot]'      # the rebase needs it too, not only the commit
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -q -m "forward log $(TZ=America/New_York date +'%F %H:%M ET')"
+          git pull -q --rebase                             # its own line, so a failure fails the run instead of hiding
+          git push -q
+          echo "log committed"

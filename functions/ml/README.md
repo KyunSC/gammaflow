@@ -742,6 +742,9 @@ done
 # 8b. ONE-SHOT forward test of the frozen spec: not part of a rerun. Run it once, deliberately, when
 #     >= 205 sessions from 2026-09-28 are downloaded; every look is logged and a second one is refused.
 # .venv/bin/python delta_hedge.py --forward
+# 8c. Daily forward log: saves each session's 09:35 entry quote and a fingerprint of its quote file, and counts
+#     sessions. It never computes P&L. --schedule runs it every 6 hours on the Mac; --verify before 8b.
+.venv/bin/python vol_forward_log.py
 
 # 9. GEX/VEX/CEX vs forward realized vol (research sessions only) → data/gex_vol/, plots/gex_vol_<sym>.png
 #    Snapshots must carry net_vex/net_cex: regenerate FULL history (a --start/--end run overwrites the file)
