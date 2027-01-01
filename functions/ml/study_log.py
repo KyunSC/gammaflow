@@ -232,7 +232,7 @@ def render(log: dict) -> str:
         "",
         "## Which data is used up",
         "",
-        "\"Read by\" counts the studies that saw a rule's results on that data. Measurements without an entry rule are left out. "
+        "\"Read by\" counts the studies that saw a rule's results on that data, including the ones marked \"assumed\". Measurements without an entry rule are left out. "
         "Data that one idea has used can still test an unrelated idea, but it is weaker evidence each time, and it is never a clean holdout again for the same idea.",
         "",
         "| Data | Market | Read by | One-look tests spent here | Note |",
