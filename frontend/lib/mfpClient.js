@@ -45,6 +45,7 @@ export function createMfp({
   allowLive = false,
   fetchImpl = globalThis.fetch,
   sleep = ms => new Promise(r => setTimeout(r, ms)),
+  clock = Date.now,
   maxTries = 4,
   timeoutMs = 20_000,
 } = {}) {
@@ -53,7 +54,8 @@ export function createMfp({
   const base = MFP_HOSTS[env]
   let gets = 0
 
-  async function request(method, path, { query, body, idem } = {}) {
+  /** `by`: no try starts after this time (ms), and none may still be on its way much later. */
+  async function request(method, path, { query, body, idem, by = Infinity } = {}) {
     const url = new URL(base + path)
     for (const [k, v] of Object.entries(query ?? {})) if (v != null) url.searchParams.set(k, String(v))
     const headers = { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' }
@@ -61,17 +63,18 @@ export function createMfp({
     if (idem) headers['Idempotency-Key'] = idem
     const safeToRepeat = method === 'GET' || method === 'DELETE' || !!idem
     let last
+    const pause = async ms => { if (clock() + ms > by) throw last; await sleep(ms) }
     for (let i = 0; i < maxTries; i++) {
       let res
       try {
         if (method === 'GET') gets++
         res = await fetchImpl(url, {
-          method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
+          method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(Math.min(timeoutMs, Math.max(by - clock(), 1000))),
         })
       } catch (e) {
         last = new Error(`MFP ${method} ${path}: ${e.name === 'TimeoutError' ? 'timed out' : 'network error'}`)
         if (!safeToRepeat) throw last
-        if (i + 1 < maxTries) await sleep(1000 * 2 ** i)
+        if (i + 1 < maxTries) await pause(1000 * 2 ** i)
         continue
       }
       let json = null
@@ -80,7 +83,7 @@ export function createMfp({
       last = new MfpError(res.status, json?.error, method, path)
       if (!RETRY_STATUS.has(res.status) || !safeToRepeat || i + 1 >= maxTries) throw last
       const after = Number(res.headers?.get?.('Retry-After'))
-      await sleep(Math.min(MAX_WAIT_MS, after > 0 ? after * 1000 : 1000 * 2 ** i))
+      await pause(Math.min(MAX_WAIT_MS, after > 0 ? after * 1000 : 1000 * 2 ** i))
     }
     throw last
   }
@@ -92,18 +95,24 @@ export function createMfp({
     base,
     /** GETs sent so far (they are the budgeted calls). */
     get getCount() { return gets },
+    /** { access_level, account_access }: 'all' also covers accounts added later, 'selected' only those chosen once. */
+    key: () => data('GET', '/v1/key'),
     accounts: () => data('GET', '/v1/accounts'),
     account: id => data('GET', `/v1/accounts/${enc(id)}`),
     markets: () => data('GET', '/v1/markets'),
+    /** Macro releases; `payout_restricted` and the window say where the news rule for funded accounts applies. */
+    calendar: () => data('GET', '/v1/economic-calendar'),
     quote: (marketId, side, size) => data('GET', `/v1/markets/${enc(marketId)}/quote`, { query: { side, size } }),
     /** The order placed with this caller id, in any state, or null. */
     orderByClientId: async id => (await data('GET', '/v1/orders', { query: { client_order_id: id } }))?.[0] ?? null,
+    /** The account's newest orders in any state, newest first (the first page). */
+    orders: (accountId, limit = 100) => data('GET', '/v1/orders', { query: { account_id: accountId, limit } }),
     workingOrders: accountId => data('GET', '/v1/orders', { query: { account_id: accountId, status: 'working' } }),
     /** Open positions, or with status 'closed' the first page of closed ones. */
     positions: (accountId, status) => data('GET', '/v1/positions', { query: { account_id: accountId, status } }),
     /** The account's newest filled orders, one per execution, newest first (the first page). */
     fills: (accountId, limit = 50) => data('GET', '/v1/fills', { query: { account_id: accountId, limit } }),
-    placeOrder: (order, idem) => data('POST', '/v1/orders', { body: order, idem }),
+    placeOrder: (order, idem, by) => data('POST', '/v1/orders', { body: order, idem, by }),
     /** Cancels a working order; false when it was already filled, canceled or rejected. */
     cancelOrder: async id => {
       try { await request('DELETE', `/v1/orders/${enc(id)}`); return true } catch (e) {

@@ -1,0 +1,89 @@
+name: MFP keep-alive
+
+# Keeps every active MyFundedPerps account the key reaches from being closed for inactivity (30 days without a trade in
+# an evaluation, 7 once funded): when 7 (funded: 3) days or fewer are left it buys about $12 of ETH with a stop and a
+# target 1% away. Accounts that trade anyway are left alone. Results are comments on the "MFP keep-alive" issue in THIS
+# private repo; nothing is posted when no trade was due.
+#
+# The code comes from the public KyunSC/gammaflow repo (frontend/scripts/mfp-keepalive.mjs). Template kept there under
+# tools/iv-desk-repo.
+#
+# Two independent starts, because a start that never comes is the one failure nobody would see: after each "MFP bot" run
+# (Azure starts those on weekdays), and GitHub's own cron every day. The cron can be hours late here; with days of
+# margin that does not matter.
+#
+# Switch: repository variable MFP_KEEPALIVE = on (trade) | dry (read only, post what it would do) | anything else or
+# unset (do nothing). It does not depend on MFP_BOT: an account needs this most while the bot is off.
+on:
+  workflow_run:
+    workflows: ["MFP bot"]
+    types: [completed]
+  schedule:
+    - cron: '23 1,22 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+# Not the bot's group: a waiting run is dropped when another one joins the group, and that could be the bot's.
+concurrency:
+  group: mfp-keepalive
+  cancel-in-progress: false
+
+jobs:
+  run:
+    if: vars.MFP_KEEPALIVE == 'on' || vars.MFP_KEEPALIVE == 'dry'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4          # the public code
+        with:
+          repository: KyunSC/gammaflow
+          ref: main
+          path: gammaflow
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: gammaflow/frontend/package-lock.json
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: gammaflow/frontend
+
+      - name: Look after the accounts
+        id: keepalive
+        working-directory: gammaflow/frontend
+        env:
+          MFP_API_KEY: ${{ secrets.MFP_API_KEY }}
+          MFP_OUT: ${{ github.workspace }}/keepalive-out.md
+          MODE: ${{ vars.MFP_KEEPALIVE }}
+        run: |
+          if [ "${MODE,,}" = "on" ]; then send=--send; else send=; fi
+          node scripts/mfp-keepalive.mjs --live $send
+
+      - name: Post the result
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OUTCOME: ${{ steps.keepalive.outcome }}
+        run: |
+          if [ ! -f keepalive-out.md ]; then
+            if [ "$OUTCOME" = "success" ]; then echo "nothing to post"; exit 0; fi
+            printf '**MFP keep-alive: FAILED**\n\nThe run stopped before it could report. Check the run log.\n' > keepalive-out.md
+          fi
+          gh label create mfp-keepalive --color 0e8a16 --description "MFP keep-alive trades" --force >/dev/null
+          num=$(gh issue list --label mfp-keepalive --state open --json number --jq '.[0].number // empty')
+          if [ -z "$num" ]; then
+            gh issue create --title "MFP keep-alive" --label mfp-keepalive --assignee "$GITHUB_REPOSITORY_OWNER" --body-file keepalive-out.md >/dev/null
+            echo "posted on a new issue"; exit 0
+          fi
+          # The same news again (only the days left differ) is not posted twice in a row.
+          news() { sed -E 's/-?[0-9.]+ days left//g'; }
+          last=$(gh issue view "$num" --json body,comments --jq '[.body, .comments[].body] | last' | news)
+          if [ "$last" = "$(news < keepalive-out.md)" ]; then echo "same as the last post"; exit 0; fi
+          gh issue comment "$num" --body-file keepalive-out.md >/dev/null
+          echo "posted on issue $num"

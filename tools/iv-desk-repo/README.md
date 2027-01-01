@@ -60,3 +60,31 @@ Setup:
 
 If a run fails the issue gets `MFP bot: FAILED` and GitHub mails the failed run. The stop and target of an open
 trade rest at MFP, so they do not depend on any later run; the 15:55 close does, which is why it is started twice.
+
+## MFP keep-alive (optional)
+
+MFP closes an evaluation after 30 calendar days without an executed trade and a funded account after 7. The IV-wall bot
+can go longer than that without a fill, and it only trades the accounts it is given. `.github/workflows/mfp-keepalive.yml`
+looks after **every active account the key reaches**: when 7 days or fewer are left (3 once funded) it buys about $12 of
+ETH with a stop and a target 1% away, and leaves it to end by itself. That wins or loses about 12 cents. An account
+that traded recently gets nothing.
+
+Setup:
+1. Copy `mfp-keepalive.yml` into `.github/workflows/`. It uses the bot's `MFP_API_KEY` secret, which must be an **All
+   Accounts** key here: one for Selected Accounts hides the others, and the funded account you get after passing.
+   The log warns about such a key. The bot itself still trades only the accounts in `MFP_IV_ACCOUNTS`.
+2. Variable `MFP_KEEPALIVE`: `dry` posts what it would do, `on` trades, anything else is off. It does not depend on `MFP_BOT`.
+3. Actions tab → "MFP keep-alive" → Run workflow. The log shows the days left on each account.
+
+It runs after each "MFP bot" run and twice a day from GitHub's own cron. Trades and failures are comments on the issue
+"MFP keep-alive", and a failed run is mailed like the bot's. Locally, `node scripts/mfp-keepalive.mjs --live` in `frontend/`
+shows the same without trading.
+
+Good to know:
+- The days left are counted from the last trade that opened something, and straight through MFP's holiday pause, so MFP's
+  own countdown can be longer.
+- An account that is used only by hand gets these trades too. To leave one out, give the key access to the others only.
+- Before you trade ETH or SOL by hand, close an open keep-alive trade: MFP merges the two, and its stop and target 1% away
+  then close your whole position.
+- A payout needs a flat account: if the small ETH trade is still open, close it by hand first.
+- MFP's pages do not say whether a trade made only for activity is welcome. Ask support if that matters to you.
