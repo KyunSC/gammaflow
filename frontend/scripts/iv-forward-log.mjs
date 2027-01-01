@@ -7,12 +7,13 @@
 // Meant for the PRIVATE iv-desk repo (tools/iv-desk-repo/.github/workflows/iv-forward-log.yml): the files hold real
 // levels, which this public repo must not publish. It prints dates and counts only, never a level or a result.
 //
-// DIR gets plans.csv, sessions.csv, trades.csv (rows are only ever added) and README.md (running totals). Running it
-// again at any time is safe: unchanged orders are not saved twice and a scored session is never scored again. The log
-// starts with the first session it sees. A missed evening is caught up later, on the 1-minute bars of the last 7 days,
-// else on 5-minute bars up to 60 days back (once a contract has expired its bars may be gone). A missed morning is not:
-// those orders are worked out afterwards and marked `late`. Orders the feeds can't give are not saved at all (exit 1),
-// so a failed request never replaces orders saved earlier that morning.
+// DIR gets plans.csv, sessions.csv, trades.csv (rows are only ever added), README.md (running totals) and start.txt (the
+// day of the first run, where the log begins). Running it again at any time is safe: unchanged orders are not saved
+// twice and a scored session is never scored again. A missed evening is caught up later, on the 1-minute bars of the
+// last 7 days, else on 5-minute bars up to 60 days back (once a contract has expired its bars may be gone). A missed
+// morning is not: those orders are worked out afterwards and marked `late`. Orders the feeds can't give are not saved at
+// all (exit 1), and orders with a data warning don't replace clean ones, so a failed request never costs that morning's
+// earlier orders.
 //
 // env: LOG_CODE_SHA (commit of this repo, saved with each plan; default `git rev-parse`).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -36,8 +37,8 @@ if (!DIR) {
   process.exit(2)
 }
 const GIVE_UP_DAYS = 55          // the 60-day request for 5-minute bars ends about here
-const WAIT_FOR_1M_DAYS = 5       // until then a session with unusable 1-minute bars waits for a better answer, and a
-                                 // session that can't be scored fails the run (after that only the README names it)
+const WAIT_FOR_1M_DAYS = 5       // until then a session with a hole in its 1-minute bars waits for a better answer, and a
+                                 // failed request fails the run (after that only the README names the session)
 
 const file = name => join(DIR, `${name}.csv`)
 function read(name) {
@@ -69,18 +70,18 @@ function bars(symbol, range, interval) {
   return cache.get(id)
 }
 
-/** { bars, barSize, mismatch } for scoring `plan`'s session, or { wait: why }. */
+/** { bars, barSize, mismatch } for scoring `plan`'s session, or { wait: why }, with `down` when a request failed. */
 async function sessionBars(plan, ageDays) {
   const get = async (range, interval) => {
     const b = await bars(plan.symbol, range, interval)
-    if (b.error) return { why: b.error, rows: [] }
+    if (b.error) return { why: b.error, rows: [], down: true }
     const rows = log.rthBars(b, plan.date)
     return { rows, why: log.barsProblem(rows, plan.date, interval === '1m' ? 1 : 5) }
   }
   const m5 = await get('60d', '5m')
   const m1 = await get('7d', '1m')
   if (!m1.why) return { bars: m1.rows, barSize: '1m', mismatch: m5.why ? '' : log.barMismatch(m1.rows, m5.rows) }
-  if (ageDays < WAIT_FOR_1M_DAYS) return { wait: `1-minute bars: ${m1.why}` }
+  if (ageDays < WAIT_FOR_1M_DAYS) return { wait: `1-minute bars: ${m1.why}`, down: m1.down }
   if (!m5.why) return { bars: m5.rows, barSize: '5m', mismatch: '' }
   return { wait: `5-minute bars: ${m5.why}` }
 }
@@ -97,7 +98,9 @@ if (!args.includes('--summary')) {
   if (isTradingDay(today) && etMinuteOfDay(now) < 9 * 60 + 30) {
     try {
       const row = await makePlan(today, now)
-      if (log.samePlan(row, log.planFor(plans, today))) console.log(`${today}: orders unchanged`)
+      const have = log.planFor(plans, today)
+      if (log.samePlan(row, have)) console.log(`${today}: orders unchanged`)
+      else if (have?.when === 'pre' && !have.warnings && row.warnings) console.log(`${today}: the earlier orders stand, the new ones came with a warning: ${row.warnings}`)
       else {
         add('plans', log.PLAN_COLS, [row])
         plans.push(row)
@@ -110,7 +113,9 @@ if (!args.includes('--summary')) {
   }
 
   // 2. After the close: score every finished session since the log began.
-  const first = plans[0]?.date ?? today
+  const startFile = join(DIR, 'start.txt')
+  if (!existsSync(startFile)) writeFileSync(startFile, `${plans[0]?.date ?? today}\n`)
+  const first = readFileSync(startFile, 'utf8').trim()
   const done = new Set(sessions.map(s => s.date))
   for (const key of log.tradingDays(first, today)) {
     if (done.has(key) || !log.finished(key, now)) continue
@@ -124,7 +129,11 @@ if (!args.includes('--summary')) {
         plans.push(plan)
       }
       const got = await sessionBars(plan, age)
-      if (got.wait) { waiting.push({ date: key, why: got.wait }); continue }
+      if (got.wait) {
+        if (got.down) failed = true
+        waiting.push({ date: key, why: got.wait })
+        continue
+      }
       const out = log.scoreSession({ plan, ...got, loggedAt: now })
       // Trades first, so a run stopped in between is finished by the next one (which then finds the trades there).
       if (!trades.some(t => t.date === key)) {
@@ -143,6 +152,6 @@ if (!args.includes('--summary')) {
 }
 
 const updated = `${today} ${new Date(now * 1000).toLocaleTimeString('en-GB', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit' })} ET`
-writeFileSync(join(DIR, 'README.md'), log.summaryMarkdown({ sessions, trades, waiting, updated }))
+writeFileSync(join(DIR, 'README.md'), log.summaryMarkdown({ plans, sessions, trades, waiting, updated }))
 console.log(`log: ${sessions.length} session(s), ${waiting.length} waiting`)
 if (failed) process.exitCode = 1

@@ -236,7 +236,7 @@ export const TRADE_COLS = ['date', 'when', 'rule', 'side', 'entry_et', 'order_pr
 /**
  * { session, trades } rows for one finished session. `bars` from rthBars, `barSize` '1m' | '5m', `mismatch` from
  * barMismatch. A trade both start times take is one row with rule `both`. `warned` marks orders that came with a data
- * warning (plans.csv has the text): they count, but the desk's issue said CHECK and the MFP bot places none of them.
+ * warning (plans.csv has the text): they count, but the MFP bot places nothing when it sees the same warning.
  */
 export function scoreSession({ plan, bars = [], barSize = '', mismatch = '', loggedAt }) {
   const session = {
@@ -269,7 +269,8 @@ export function scoreSession({ plan, bars = [], barSize = '', mismatch = '', log
   }
   session.live_r = round(session.live_r, 3)
   session.frozen_r = round(session.frozen_r, 3)
-  session.result = outside ? 'opened outside the walls' : rows.size ? 'traded' : 'no wall touched'
+  const touched = bars.some(b => b.h >= p.upper || b.l <= p.lower)     // also after the last order, or short of its tick
+  session.result = outside ? 'opened outside the walls' : rows.size ? 'traded' : touched ? 'wall touched, no fill' : 'no wall touched'
   return { session, trades: [...rows.values()].sort((a, b) => (a.entry_et < b.entry_et ? -1 : 1)) }
 }
 
@@ -288,9 +289,11 @@ export function stats(rs) {
 const signed = (x, d = 2) => (Number.isFinite(x) ? `${x < 0 ? '−' : '+'}${Math.abs(x).toFixed(d)}` : '–')
 
 /** The log folder's README: running totals, what they can and can't show, and the last trades. */
-export function summaryMarkdown({ sessions, trades, waiting = [], updated }) {
+export function summaryMarkdown({ plans = [], sessions, trades, waiting = [], updated }) {
   const pre = sessions.filter(s => s.when === 'pre'), late = sessions.length - pre.length
   const warned = pre.filter(s => s.warned === 'yes').map(s => s.date)
+  const known = new Set([...sessions, ...waiting].map(s => s.date))
+  const ahead = [...new Set(plans.filter(p => p.when === 'pre').map(p => p.date))].filter(d => !known.has(d))
   const need = tradesNeeded()
   const line = (label, rule) => {
     const rows = trades.filter(t => t.when === 'pre' && (t.rule === 'both' || t.rule === rule))
@@ -300,9 +303,10 @@ export function summaryMarkdown({ sessions, trades, waiting = [], updated }) {
   }
   const out = [
     '# IV wall forward log', '',
-    `Updated ${updated}. ${pre.length} session${pre.length === 1 ? '' : 's'} with orders saved before the open`
+    `Updated ${updated}. ${pre.length} session${pre.length === 1 ? '' : 's'} scored on orders saved before the open`
       + `${late ? `, ${late} worked out afterwards (marked \`late\`, not counted below)` : ''}.`
-      + `${warned.length ? ` Orders with a data warning, which count here but which the MFP bot does not place: ${warned.slice(-10).join(', ')}.` : ''}`, '',
+      + `${warned.length ? ` Orders with a data warning (they count here; the MFP bot places none when it sees the same warning): ${warned.slice(-10).join(', ')}.` : ''}`
+      + `${ahead.length ? ` Orders saved, session not over yet: ${ahead.join(', ')}.` : ''}`, '',
     '| Orders from | Trades | Win | Mean R, realistic fills | Mean R, backtest costs | 95% range | Total R |', '|---|---|---|---|---|---|---|',
     line('09:30 (the desk\'s orders)', 'live'), line('09:35 (the backtested rule)', 'frozen'), '',
     `The backtest made ${signed(BACKTEST.meanR, 3)}R a trade on ${BACKTEST.trades} trades. Telling that from zero takes about ${need} trades, `

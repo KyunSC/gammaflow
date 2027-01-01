@@ -3,9 +3,11 @@ import contextlib
 import io
 import os
 import plistlib
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import date
 from pathlib import Path
@@ -87,6 +89,13 @@ class VolForwardLogTest(unittest.TestCase):
         self.assertEqual(d["strike"], 101.0)
         self.assertLess(d["call_bid"][0], 0.4)
 
+    def test_a_missing_0935_bar_is_not_called_a_missing_expiry(self):
+        p = vf.part("TST", "2026-09-28")
+        df = pd.read_parquet(p)
+        df[df["timestamp"] != pd.Timestamp("2026-09-28 09:35", tz=dh.ET)].to_parquet(p, index=False)
+        self.assertEqual(self.rows()[0]["status"], "no 09:35 bar in the quotes")
+        self.assertIsNone(dh.load_day("TST", "2026-09-28", 0, research=False))  # the scorer drops the day too
+
     def test_nothing_after_0935_moves_a_logged_value(self):
         day = "2026-09-28"
         before = self.rows()[0]
@@ -152,16 +161,16 @@ class VolForwardLogTest(unittest.TestCase):
                 self.assertIn(name, "\n".join(vf.verify(SPEC, rows)))
 
     def test_a_second_run_does_nothing_while_one_is_going(self):
-        dh.OUT_DIR.mkdir(parents=True)
         holder = subprocess.Popen(  # another process, as with --schedule
-            [sys.executable, "-c", "import fcntl, sys\nf = open(sys.argv[1], 'w')\nfcntl.flock(f, fcntl.LOCK_EX)\n"
-             "print('held', flush=True)\nsys.stdin.read()", str(dh.OUT_DIR / ".forward_log.lock")],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            [sys.executable, "-B", "-c", "import sys, pathlib, delta_hedge as dh, vol_forward_log as vf\n"
+             "dh.OUT_DIR = pathlib.Path(sys.argv[1])\nwith vf.only_run() as ok:\n"
+             "    print('held' if ok else 'refused', flush=True)\n    sys.stdin.read()", str(dh.OUT_DIR)],
+            cwd=vf.HERE, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.addCleanup(holder.stdout.close)
         self.assertEqual(holder.stdout.readline(), "held\n")
         out = io.StringIO()
         with mock.patch.object(dh, "FORWARD_SPEC", SPEC), mock.patch.object(vf, "LOG", self.log), \
-                mock.patch.object(dh, "read_forward_log", return_value=[]), mock.patch.object(vf, "fetch", return_value=0), \
+                mock.patch.object(dh, "read_forward_log", return_value=[]), mock.patch.object(vf, "fetch", return_value=None), \
                 mock.patch.object(vf.sys, "argv", ["x"]), contextlib.redirect_stdout(out):
             self.assertEqual(vf.main(), 2)
             self.assertFalse(self.log.exists())
@@ -183,12 +192,54 @@ class VolForwardLogTest(unittest.TestCase):
             lock.mkdir()
             (lock / "pid").write_text("999999999\n")  # left by a killed run
             self.assertEqual(vf.fetch(dh.FORWARD_SPEC), 1)
+            lock.mkdir()
+            for name in ("pid", "vol_forward_log"):  # a killed run of ours whose pid is a live program's by now
+                (lock / name).write_text(f"{os.getppid()}\n")
+            self.assertEqual(vf.fetch(dh.FORWARD_SPEC), 1)
             run.reset_mock()
             lock.mkdir()
             (lock / "pid").write_text(f"{os.getpid()}\n")
+            (lock / "vol_forward_log").write_text("999999999\n")  # run_backfill.sh took over a lock of ours
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(vf.fetch(dh.FORWARD_SPEC), 0)
+                self.assertIsNone(vf.fetch(dh.FORWARD_SPEC))
             run.assert_not_called()
+
+    def test_a_kill_or_a_hang_stops_the_download_and_gives_the_lock_back(self):
+        real, lock, children = subprocess.Popen, self.root.parent / ".backfill.lock", []
+
+        def slow(cmd, **kw):  # stands in for thetadata_fetch.py
+            children.append(real([sys.executable, "-c", "import time; time.sleep(60)"]))
+            if kill:
+                threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
+            return children[-1]
+
+        before = signal.getsignal(signal.SIGTERM)
+        for kill in (True, False):
+            with mock.patch.object(vf.subprocess, "Popen", side_effect=slow), mock.patch.object(vf, "FETCH_LIMIT_S", 30 if kill else 0.3), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                if kill:
+                    with self.assertRaises(SystemExit) as e:
+                        vf.fetch(dh.FORWARD_SPEC)
+                    self.assertEqual(e.exception.code, 128 + signal.SIGTERM)
+                else:
+                    self.assertEqual(vf.fetch(dh.FORWARD_SPEC), 1)
+            self.assertIsNotNone(children[-1].poll())  # the download is gone
+            self.assertFalse(lock.exists())
+            self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
+    def test_a_fetch_that_leaves_days_out_is_a_failed_run(self):
+        def main(code):
+            out = io.StringIO()
+            with mock.patch.object(dh, "FORWARD_SPEC", SPEC), mock.patch.object(vf, "LOG", self.log), \
+                    mock.patch.object(dh, "read_forward_log", return_value=[]), mock.patch.object(vf, "fetch", return_value=code), \
+                    mock.patch.object(vf.sys, "argv", ["x"]), contextlib.redirect_stdout(out):
+                return vf.main(), out.getvalue()
+        code, text = main(0)
+        self.assertEqual(code, 1)
+        self.assertIn("left", text.splitlines()[-1])
+        self.assertEqual(main(None)[0], 0)  # a running backfill is still at it
+        with mock.patch.object(vf, "missing_days", return_value=[]):
+            self.assertEqual(main(0)[0], 0)
 
     def test_launchd_job(self):
         p = plistlib.loads(plistlib.dumps(vf.plist()))

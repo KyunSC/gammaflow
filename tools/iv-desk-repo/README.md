@@ -48,9 +48,9 @@ change in Azure: it runs after each "IV-wall levels" run, and once the market is
 Good to know:
 - The log starts on the day of its first run. A day whose orders were not saved before 09:30 ET is worked out
   afterwards, marked `late`, and left out of the totals.
-- When Yahoo can't give the walls that morning, nothing is saved and the run fails, so GitHub mails you. Orders saved by
-  the earlier run that morning stand. Orders that came with a data warning count, but are named in the README: the desk
-  issue said CHECK and the MFP bot places nothing on such a day.
+- When Yahoo can't give the walls that morning, nothing is saved and the run fails, so GitHub mails you. Clean orders
+  saved by the earlier run that morning stand, also when the later ones come with a data warning. A day that only has
+  orders with a warning counts, but is named in the README: the MFP bot places nothing when it sees the same warning.
 - Each trade has two results: `r_base` at the backtest's costs (one tick on a stop order) and `r_real` with the distance
   measured on NQ stop orders instead. Two start times are scored too, 09:30 (what the desk and the bot place) and 09:35
   (what was backtested).

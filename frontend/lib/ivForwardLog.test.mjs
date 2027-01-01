@@ -160,13 +160,14 @@ test('bars with a late start, an early end or a hole do not score a session', ()
 test('the summary counts only orders saved before the open, each rule on its own trades and costs', () => {
   const t = (when, rule, real, base) => ({ date: KEY, when, rule, side: 'long', r_real: real, r_base: base })
   const md = L.summaryMarkdown({
+    plans: [{ when: 'pre', date: KEY }, { when: 'pre', date: '2026-12-18' }, { when: 'late', date: '2026-12-21' }],
     sessions: [{ when: 'pre', date: KEY, warned: 'yes' }, { when: 'pre', date: '2026-12-16', warned: '' }, { when: 'late', date: '2026-12-17' }],
     trades: [t('pre', 'both', 1, 1.5), t('pre', 'live', -0.5, -0.25), t('pre', 'frozen', 2, 2.25), t('late', 'both', -5, -5)], updated: 'now',
   })
   assert.match(md, /09:30 \(the desk's orders\) \| 2 \| 50% \| \+0\.250 \| \+0\.625 \| after 20 trades \| \+0\.50 \|/)
   assert.match(md, /09:35 \(the backtested rule\) \| 2 \| 100% \| \+1\.500 \| \+1\.875 \| after 20 trades \| \+3\.00 \|/)
-  assert.match(md, /2 sessions with orders saved before the open, 1 worked out afterwards/)
-  assert.match(md, /data warning, .*: 2026-12-15\./)
+  assert.match(md, /2 sessions scored on orders saved before the open, 1 worked out afterwards/)
+  assert.match(md, /data warning .*: 2026-12-15\. Orders saved, session not over yet: 2026-12-18\./)
   assert.equal(L.tradesNeeded(), 487)
 })
 
@@ -176,6 +177,9 @@ test('a session row adds up its own trades at the realistic costs', () => {
   assert.equal(trades.length, 1)
   assert.ok(trades[0].r_base > trades[0].r_real && trades[0].r_gross === 2)
   assert.deepEqual([session.live_r, session.frozen_r, session.result, session.warned], [trades[0].r_real, trades[0].r_real, 'traded', ''])
+  const result = moves => L.scoreSession({ plan: PLAN, bars: L.rthBars(day(moves), KEY), barSize: '1m', loggedAt: 1 }).session.result
+  assert.equal(result({}), 'no wall touched')
+  assert.equal(result({ '15:40': [21090, 21105, 21090, 21102] }), 'wall touched, no fill')   // after the last order
 })
 
 // ---------------------------------------------------------------- the script, with Yahoo and the clock replaced
@@ -244,6 +248,7 @@ test('the script saves orders before the open, scores them after the close, and 
   assert.match(go('2026-12-15T13:22:00Z'), /2026-12-15: orders saved \(before the open\)/)
   assert.match(go('2026-12-15T14:27:00Z'), /orders unchanged/)
   assert.equal(csv('plans.csv').length, 2)
+  assert.match(readFileSync(path('README.md'), 'utf8'), /0 sessions scored on .* session not over yet: 2026-12-15\./)
   go('2026-12-15T18:00:00Z')                                   // during the session: nothing to do
   assert.equal(csv('sessions.csv').length, 0)
   // By the evening the feed has moved every price by 500 points: the day is still scored on the morning's levels.
@@ -262,7 +267,7 @@ test('the script saves orders before the open, scores them after the close, and 
   assert.deepEqual([trade.side, trade.when, trade.bars], ['long', 'late', '1m'])
   go('2026-12-16T23:59:00Z')
   assert.deepEqual([csv('plans.csv').length, csv('sessions.csv').length, csv('trades.csv').length], [3, 3, 2])
-  assert.match(readFileSync(path('README.md'), 'utf8'), /1 session with orders saved before the open, 1 worked out afterwards/)
+  assert.match(readFileSync(path('README.md'), 'utf8'), /1 session scored on orders saved before the open, 1 worked out afterwards/)
 
   // A run that stopped after writing the trades and before the session: the next one finishes it without a second trade row.
   writeFileSync(path('sessions.csv'), `${csv('sessions.csv').slice(0, 2).join('\n')}\n`)
@@ -296,6 +301,32 @@ test('a failed request never replaces saved orders, and a session it blocks is s
   assert.deepEqual(rows('sessions.csv').map(s => s.when), ['pre', 'late'])
 })
 
+test('the log begins on the day of its first run, even when that day saved nothing', t => {
+  const failed = harness(t), byHand = harness(t)
+  failed.go('2026-12-15T14:27:00Z', { FAIL: 'NQH27.CME 1h' }, 1)
+  failed.go('2026-12-15T22:37:00Z', { FAIL: 'NQH27.CME 1h' }, 1)
+  byHand.go('2026-12-15T17:00:00Z')                            // started during the session, and the evening run comes after midnight
+  for (const { go, rows } of [failed, byHand]) {
+    go('2026-12-16T14:27:00Z')
+    go('2026-12-16T22:37:00Z')
+    assert.deepEqual(rows('sessions.csv').map(s => [s.date, s.when]), [['2026-12-15', 'late'], ['2026-12-16', 'pre']])
+  }
+})
+
+test('orders with a data warning do not replace clean ones', t => {
+  const { go, rows } = harness(t)
+  go('2026-12-15T13:22:00Z')
+  assert.match(go('2026-12-15T14:27:00Z', { NO_VXN: '2026-12-14' }), /the earlier orders stand, the new ones came with a warning/)
+  assert.deepEqual(rows('plans.csv').map(p => p.warnings), [''])
+})
+
+test('a run whose bar requests fail is a failed run', t => {
+  const { go } = harness(t)
+  go('2026-12-15T14:27:00Z')
+  const FAIL = 'NQH27.CME 1m,NQH27.CME 5m'
+  assert.match(go('2026-12-15T22:37:00Z', { FAIL }, 1), /2026-12-15: not scored: 1-minute bars: query1.finance.yahoo.com answered HTTP 500/)
+})
+
 test('orders that only arrive after 09:30 are late, whenever the run began', t => {
   const { go, rows } = harness(t)
   assert.match(go('2026-12-15T14:29:20Z', { STEP: '40' }), /orders saved \(late\)/)
@@ -309,7 +340,7 @@ test('orders with a data warning are scored and marked', t => {
   assert.match(go('2026-12-15T14:27:00Z', { NO_VXN: '2026-12-14' }), /orders saved \(before the open, with a warning\)/)
   go('2026-12-15T22:37:00Z')
   assert.deepEqual(rows('sessions.csv').map(s => [s.when, s.warned, s.result]), [['pre', 'yes', 'traded']])
-  assert.match(readFileSync(path('README.md'), 'utf8'), /data warning, .*: 2026-12-15\./)
+  assert.match(readFileSync(path('README.md'), 'utf8'), /data warning .*: 2026-12-15\./)
 })
 
 test('unusable 1-minute bars are waited for, then the day is scored on 5-minute bars', t => {

@@ -27,7 +27,7 @@ like, and catches up after any gap: ThetaData's history does not expire. ThetaDa
     cd functions/ml && ../../.venv/bin/python -B vol_forward_log.py --unschedule
 
 Output: data/delta_hedge/forward_sessions.csv, one row per session, append-only.
-Exit codes: 0 ok, 1 the fetch failed (what is on disk is still logged), 2 another run is going, 3 --verify found a changed,
+Exit codes: 0 ok, 1 the fetch failed or left days out (what is on disk is still logged), 2 another run is going, 3 --verify found a changed,
 missing or unlogged file.
 """
 from __future__ import annotations
@@ -41,6 +41,7 @@ import json
 import os
 import plistlib
 import shutil
+import signal
 import subprocess
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -59,6 +60,7 @@ COLS = ["date", "status", "note", "spot_0935", "strike", "call_bid", "call_ask",
         "spread_usd", "fee", "file_sha256", "code_sha256", "spec_hash", "logged_at"]
 AGENT = "com.gammaflow.vol-forward-log"
 EVERY_S = 6 * 3600
+FETCH_LIMIT_S = 2 * 3600  # the ThetaData client has no deadline: a connection lost while the Mac slept would hang for good
 
 
 def sha256(*paths: Path) -> str:
@@ -96,11 +98,13 @@ def part(symbol: str, day: str) -> Path:
 def entry_quote(df: pd.DataFrame, day: str) -> dict:
     """The spec's 09:35 sale out of one day's quotes: {"status": "traded", strike, quotes, credit} or {"status": why not}.
     The same choice as delta_hedge.load_day for dte 0 (nearest strike to spot with both legs quoted)."""
-    df = df[df["timestamp"].dt.tz_convert(dh.ET) == pd.Timestamp(f"{day} {dh.ENTRY}", tz=dh.ET)]  # nothing later is used
-    exp = pd.to_datetime(df["expiration"]).dt.strftime("%Y-%m-%d")
-    if not (exp == day).any():
+    df = df[pd.to_datetime(df["expiration"]).dt.strftime("%Y-%m-%d") == day]
+    if df.empty:
         return {"status": "no same-day expiry"}
-    q = df[(exp == day) & (df["bid"] > 0) & (df["ask"] > 0)]
+    df = df[df["timestamp"].dt.tz_convert(dh.ET) == pd.Timestamp(f"{day} {dh.ENTRY}", tz=dh.ET)]  # nothing later is used
+    if df.empty:
+        return {"status": "no 09:35 bar in the quotes"}
+    q = df[(df["bid"] > 0) & (df["ask"] > 0)]
     spot = q["underlying_price"].median()
     both = q.groupby("strike")["right"].nunique()
     both = both.index[both == 2].to_numpy()
@@ -218,22 +222,41 @@ def holidays(spec: dict, today: date) -> set[date]:
     return out
 
 
-def fetch(spec: dict) -> int:
-    """Download the missing days, holding run_backfill.sh's own lock so the two never write the same partition."""
-    lock = dh.IV_ROOT.parent / ".backfill.lock"
+def backfill_running(lock: Path) -> bool:
+    """True when a live run_backfill.sh holds `lock`. A lock with our mark was left by a killed run of this script (only_run
+    says no other is alive), even if its pid now belongs to some other program."""
     try:
-        os.kill(int((lock / "pid").read_text()), 0)
-        print("run_backfill.sh is running: not fetching alongside it")
-        return 0
+        pid = (lock / "pid").read_text().strip()
+        if (lock / "vol_forward_log").exists() and (lock / "vol_forward_log").read_text().strip() == pid:
+            return False
+        os.kill(int(pid), 0)
+        return True
     except (OSError, ValueError):
-        pass  # no lock, or one left by a killed run
+        return False
+
+
+def fetch(spec: dict) -> int | None:
+    """Download the missing days, holding run_backfill.sh's own lock so the two never write the same partition. Returns the
+    exit code, or None when a running backfill was left to it."""
+    lock = dh.IV_ROOT.parent / ".backfill.lock"
+    if backfill_running(lock):
+        print("run_backfill.sh is running: not fetching alongside it")
+        return None
     lock.mkdir(parents=True, exist_ok=True)
-    (lock / "pid").write_text(f"{os.getpid()}\n")
+    for name in ("vol_forward_log", "pid"):
+        (lock / name).write_text(f"{os.getpid()}\n")
+    # As an exception, a kill or logout also stops the download and gives the lock back.
+    old = {s: signal.signal(s, lambda n, _: sys.exit(128 + n)) for s in (signal.SIGTERM, signal.SIGHUP)}
     try:
         return subprocess.run([sys.executable, str(HERE / "thetadata_fetch.py"), "oi", "iv_5m", "--download", "--symbols",
-                               spec["symbol"], "--start", spec["start"]], cwd=HERE).returncode
+                               spec["symbol"], "--start", spec["start"]], cwd=HERE, timeout=FETCH_LIMIT_S).returncode
+    except subprocess.TimeoutExpired:
+        print(f"the fetch was still going after {FETCH_LIMIT_S // 3600} hours and was stopped")
+        return 1
     finally:
         shutil.rmtree(lock, ignore_errors=True)
+        for s, h in old.items():
+            signal.signal(s, h)
 
 
 def plist() -> dict:
@@ -282,13 +305,19 @@ def main() -> int:
         if not alone:
             print("another vol_forward_log.py is running (the scheduled one?): nothing done, try again when it is finished")
             return 2
-        code = 0 if a.no_fetch else fetch(spec)
+        code = None if a.no_fetch else fetch(spec)
         for r in log_sessions(spec):
             print(f"{r['date']}: logged ({r['status']})")
     today = datetime.now(timezone.utc).astimezone(ZoneInfo(dh.ET)).date()
-    print("\n".join(status_lines(spec, read_log(), today, holidays(spec, today), len(dh.read_forward_log()))))
+    rows, closed = read_log(), holidays(spec, today)
+    print("\n".join(status_lines(spec, rows, today, closed, len(dh.read_forward_log()))))
     if code:
         print(f"the ThetaData fetch stopped with code {code}; the next run tries again")
+    elif code == 0:  # thetadata_fetch.py also ends with 0 when only the open interest is refused, and then has no quotes
+        left = [d for d in missing_days(spec, rows, today, closed) if not (part(spec["symbol"], d).parent / "_empty").exists()]
+        if left:
+            print(f"the fetch ended without an error but left {len(left)} day(s) out: see its lines above")
+            return 1
     return 1 if code else 0
 
 
